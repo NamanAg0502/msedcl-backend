@@ -1,0 +1,90 @@
+"""Configuration management using Pydantic v2"""
+
+from typing import Literal
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Application settings loaded from environment variables"""
+
+    # App
+    APP_NAME: str = "MSEDCL Bill Automation"
+    APP_VERSION: str = "0.1.0"
+    DEBUG: bool = False
+    ENVIRONMENT: Literal["development", "staging", "production"] = "development"
+
+    # API
+    API_V1_STR: str = "/api/v1"
+    API_HOST: str = "0.0.0.0"
+    API_PORT: int = 8000
+    CORS_ORIGINS: list[str] = ["http://localhost:3000", "http://localhost:8000"]
+
+    # Database
+    DATABASE_URL: str = ""  # postgresql://user:password@host:port/dbname
+    DATABASE_ECHO: bool = False
+    DATABASE_POOL_SIZE: int = 20
+    DATABASE_MAX_OVERFLOW: int = 10
+    DATABASE_POOL_RECYCLE: int = 3600
+
+    # Supabase
+    SUPABASE_URL: str = ""
+    SUPABASE_KEY: str = ""
+    SUPABASE_SERVICE_KEY: str = ""
+
+    # Cloudflare R2
+    R2_ACCOUNT_ID: str = ""
+    R2_ACCESS_KEY_ID: str = ""
+    R2_SECRET_ACCESS_KEY: str = ""
+    R2_BUCKET_NAME: str = "msedcl-bills"
+    R2_PUBLIC_URL: str = ""
+
+    # Browser Automation
+    PLAYWRIGHT_HEADLESS: bool = True
+    PLAYWRIGHT_SLOW_MO: int = 0  # milliseconds
+    PLAYWRIGHT_TIMEOUT: int = 30000  # 30 seconds
+
+    # OCR
+    PADDLE_OCR_USE_GPU: bool = False
+    PADDLE_OCR_LANG: list[str] = ["en"]
+    PADDLE_OCR_MODEL_DIR: str = "./paddle_models"
+
+    # CAPTCHA
+    CAPTCHA_CONFIDENCE_THRESHOLD: float = 0.6
+    CAPTCHA_MAX_ATTEMPTS: int = 3
+    CAPTCHA_CHARACTER_LENGTH: int = 6
+
+    # Gmail IMAP
+    GMAIL_IMAP_HOST: str = "imap.gmail.com"
+    GMAIL_IMAP_PORT: int = 993
+    GMAIL_USERNAME: str = ""  # Required
+    GMAIL_APP_PASSWORD: str = ""  # Required
+    OTP_TIMEOUT_SECONDS: int = 90
+    OTP_POLL_INTERVAL: int = 5
+
+    # Logging
+    LOG_LEVEL: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
+    LOG_FORMAT: str = "json"  # "json" or "text"
+
+    # Security
+    API_KEY_HEADER: str = "X-API-Key"
+    SECRET_KEY: str = ""
+
+    # Worker
+    WORKER_ID: str = ""  # Unique worker identifier (e.g., hostname-uuid)
+    WORKER_POLL_INTERVAL: int = 5  # Seconds between queue polls
+    WORKER_STUCK_JOB_TIMEOUT: int = 15  # Minutes before job is considered stuck
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=True,
+        extra="ignore",
+    )
+
+
+def get_settings() -> Settings:
+    """Get application settings"""
+    return Settings()
+
+
+settings = get_settings()

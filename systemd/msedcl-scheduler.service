@@ -1,0 +1,9 @@
+[Unit]
+Description=MSEDCL Sync Scheduler
+After=network.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/path/to/project
+ExecStart=/path/to/venv/bin/python -m scripts.scheduler
+User=msedcl

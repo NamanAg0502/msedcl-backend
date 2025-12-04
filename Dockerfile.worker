@@ -1,0 +1,59 @@
+# Worker with Playwright and PaddleOCR
+
+FROM python:3.12-slim
+
+WORKDIR /app
+
+# Install system dependencies for Playwright and PaddleOCR
+RUN apt-get update && apt-get install -y \
+    # Playwright dependencies
+    libnss3 \
+    libnspr4 \
+    libatk1.0-0 \
+    libatk-bridge2.0-0 \
+    libcups2 \
+    libdrm2 \
+    libxkbcommon0 \
+    libxcomposite1 \
+    libxdamage1 \
+    libxfixes3 \
+    libxrandr2 \
+    libgbm1 \
+    libasound2 \
+    libpango-1.0-0 \
+    libcairo2 \
+    # PaddleOCR dependencies
+    libgomp1 \
+    libgl1-mesa-glx \
+    libglib2.0-0 \
+    # Cleanup
+    && rm -rf /var/lib/apt/lists/*
+
+# Install Python dependencies
+COPY requirements.txt pyproject.toml .
+RUN pip install --no-cache-dir -r requirements.txt && \
+    # Install Playwright browsers
+    playwright install chromium && \
+    playwright install-deps chromium
+
+# Copy application code
+COPY src/ src/
+COPY scripts/ scripts/
+
+# Create non-root user
+RUN useradd -m -u 1000 appuser && \
+    chown -R appuser:appuser /app && \
+    # Playwright needs write access
+    mkdir -p /home/appuser/.cache && \
+    chown -R appuser:appuser /home/appuser
+
+USER appuser
+
+# No port exposed (worker doesn't serve HTTP)
+
+# Health check via file touch
+HEALTHCHECK --interval=60s --timeout=10s --start-period=30s --retries=3 \
+    CMD python -c "from pathlib import Path; import sys; sys.exit(0 if Path('/tmp/worker_heartbeat').exists() and (Path('/tmp/worker_heartbeat').stat().st_mtime > __import__('time').time() - 120) else 1)"
+
+# Run worker
+CMD ["python", "-m", "src.worker.main"]
