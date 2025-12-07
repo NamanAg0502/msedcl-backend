@@ -26,7 +26,8 @@
       "Bash(.venv/bin/alembic:*)",
       "Bash(pkill:*)",
       "Bash(wait)",
-      "Bash(curl:*)"
+      "Bash(curl:*)",
+      "Bash(git merge refactor/modular-architecture --no-ff -m \"$(cat <<''EOF''\nMerge refactor/modular-architecture into dev\n\nComplete modular architecture refactoring (Phases 0-7):\n\nPhase 0: Baseline established\nPhase 1: Bill template strategies (Strategy Pattern)\nPhase 2: Repository layer (Repository Pattern)\nPhase 3: Portal automation layer (Facade Pattern)\nPhase 4: Complete workflows (registration + sync)\nPhase 5: Services refactored to use repository layer\nPhase 6: Unified jobs API implementation\nPhase 7: Cleanup - removed deprecated services and routes\n\nChanges:\n- 16 new modules created (repositories, workflows, automation)\n- 11 deprecated modules removed (3,305 lines)\n- Test baseline: 46/46 passing (0 regressions)\n- Comprehensive documentation (ARCHITECTURE.md, REFACTORING_PROGRESS.md)\n\nArchitecture improvements:\n- Clean layered architecture (API → Service → Repository/Workflow → Automation)\n- Job-based async processing\n- Swappable storage backends\n- Template-based bill handling\n- Session persistence\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nEOF\n)\")"
     ],
     "deny": [],
     "ask": []
