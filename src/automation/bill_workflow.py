@@ -28,6 +28,7 @@ from playwright.async_api import (
     TimeoutError as PlaywrightTimeoutError,
 )
 
+from src.automation.bill_templates.detector import TemplateDetector
 from src.automation.browser import PageHelper
 from src.core.config import settings
 from src.utils.exceptions import BrowserAutomationException
@@ -832,55 +833,14 @@ async def download_bill_by_row_index(
         bill_popup = await new_page_info.value
         log.info("New tab opened", url=bill_popup.url)
 
-        # Wait for page to fully load (networkidle waits for no network activity)
-        try:
-            await bill_popup.wait_for_load_state("networkidle", timeout=30000)
-            log.info("Bill page fully loaded")
-        except PlaywrightTimeoutError:
-            log.warning("Network idle timeout, proceeding anyway")
-            # Still try to proceed - page might be usable
-
-        # Detect template type (with retries)
-        template_type = await detect_bill_template(bill_popup)
-        log.info(f"Detected template: {template_type}")
-
-        # Download based on template
-        filepath: Path
-
-        if template_type == BillTemplate.PDF_VIEWER:
-            filepath = await download_pdf_from_viewer(
-                page=bill_popup,
-                context=context,
-                consumer_no=consumer_no,
-                bill_month=bill_month,
-            )
-
-        elif template_type == BillTemplate.HTML_ENGLISH:
-            filepath = await download_pdf_from_html_english(
-                page=bill_popup,
-                context=context,
-                consumer_no=consumer_no,
-                bill_month=bill_month,
-            )
-
-        elif template_type == BillTemplate.HTML_MARATHI:
-            filepath = await download_pdf_from_html_marathi(
-                page=bill_popup,
-                context=context,
-                consumer_no=consumer_no,
-                bill_month=bill_month,
-            )
-
-        elif template_type == BillTemplate.HTML_HT:
-            filepath = await download_pdf_from_html_ht(
-                page=bill_popup,
-                context=context,
-                consumer_no=consumer_no,
-                bill_month=bill_month,
-            )
-
-        else:
-            raise BrowserAutomationException(f"Unknown template type: {template_type}")
+        # Use TemplateDetector to detect and download
+        detector = TemplateDetector()
+        filepath = await detector.detect_and_download(
+            page=bill_popup,
+            consumer_no=consumer_no,
+            bill_month=bill_month,
+            uploads_dir=UPLOADS_DIR,
+        )
 
         log.info("Bill downloaded successfully", filepath=str(filepath))
         return filepath
