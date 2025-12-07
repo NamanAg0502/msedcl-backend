@@ -261,12 +261,13 @@ class RegistrationWorkflow(BaseWorkflow):
         await self.login_automation.fill_credentials(page, login_name, password)
 
         # CAPTCHA retry loop
+        otp_timestamp = None
         for captcha_attempt in range(1, max_captcha_attempts + 1):
             self.log.info(f"CAPTCHA attempt {captcha_attempt}/{max_captcha_attempts}")
 
             try:
                 captcha_solution = await self.login_automation.solve_captcha(page)
-                otp_generated = await self.login_automation.generate_otp(
+                otp_generated, otp_timestamp = await self.login_automation.generate_otp(
                     page, captcha_solution
                 )
 
@@ -282,8 +283,8 @@ class RegistrationWorkflow(BaseWorkflow):
                     raise
                 self.log.warning(f"CAPTCHA error: {e}, retrying")
 
-        # Fetch OTP from email
-        otp = await self.login_automation.fetch_otp(settings.GMAIL_ACCOUNT)
+        # Fetch OTP from email (use timestamp from when OTP was generated)
+        otp = await self.login_automation.fetch_otp(settings.GMAIL_ACCOUNT, timestamp=otp_timestamp)
 
         # OTP retry loop
         for otp_attempt in range(1, max_otp_attempts + 1):
@@ -299,8 +300,8 @@ class RegistrationWorkflow(BaseWorkflow):
                 if otp_attempt >= max_otp_attempts:
                     raise LoginException("OTP validation failed after all retries")
 
-                # Fetch new OTP for next attempt
-                otp = await self.login_automation.fetch_otp(settings.GMAIL_ACCOUNT)
+                # Fetch new OTP for next attempt (use same timestamp - same OTP email)
+                otp = await self.login_automation.fetch_otp(settings.GMAIL_ACCOUNT, timestamp=otp_timestamp)
 
         raise LoginException("Login failed after all retries")
 

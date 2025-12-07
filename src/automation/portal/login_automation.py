@@ -162,7 +162,7 @@ class LoginAutomation(BasePortalAutomation):
             self.log.error("Failed to solve CAPTCHA", error=str(e), exc_info=True)
             raise CAPTCHAException(f"Failed to solve CAPTCHA: {str(e)}")
 
-    async def generate_otp(self, page: Page, captcha_solution: str) -> bool:
+    async def generate_otp(self, page: Page, captcha_solution: str) -> tuple[bool, Optional[float]]:
         """Fill CAPTCHA solution and click Generate OTP button.
 
         This method detects if CAPTCHA was invalid by listening for error dialogs.
@@ -172,8 +172,9 @@ class LoginAutomation(BasePortalAutomation):
             captcha_solution: Solved CAPTCHA text
 
         Returns:
-            True if OTP generated successfully (no error dialog)
-            False if error dialog appeared (invalid CAPTCHA)
+            Tuple of (success, timestamp):
+            - success: True if OTP generated successfully, False if invalid CAPTCHA
+            - timestamp: Unix timestamp when OTP button was clicked (None if failed)
 
         Raises:
             BrowserAutomationException: If operation fails
@@ -207,10 +208,11 @@ class LoginAutomation(BasePortalAutomation):
 
             page.on("dialog", handle_dialog)
 
-            # Click Generate OTP button
+            # Click Generate OTP button and capture timestamp
             await page_helper.wait_and_click(
                 self.SELECTORS["generate_otp_btn"], timeout=10000
             )
+            otp_timestamp = time.time()  # Capture timestamp right after click
             self.log.debug("Generate OTP button clicked")
 
             # Wait briefly for dialog to appear
@@ -224,10 +226,10 @@ class LoginAutomation(BasePortalAutomation):
                 self.log.warning(
                     "Invalid CAPTCHA dialog detected", message=dialog_message
                 )
-                return False
+                return (False, None)
 
             self.log.info("OTP generation successful")
-            return True
+            return (True, otp_timestamp)
 
         except Exception as e:
             self.log.error("Failed to generate OTP", error=str(e), exc_info=True)
