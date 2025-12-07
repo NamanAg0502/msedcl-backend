@@ -39,7 +39,7 @@ except ImportError:
 # ============================================================================
 
 
-def add_padding(image: np.ndarray, padding: int = 15, color: int = 255) -> np.ndarray:
+def add_padding(image: np.ndarray, padding: int = 15, color: int = 255, left_extra: int = 30) -> np.ndarray:
     """
     Add padding around image to prevent edge character clipping during OCR detection.
 
@@ -47,30 +47,36 @@ def add_padding(image: np.ndarray, padding: int = 15, color: int = 255) -> np.nd
     often clips the first/last characters. Testing showed 15px padding improves
     confidence from ~73% to ~99.9%.
 
+    Uses asymmetric padding with extra left padding to protect the first character,
+    which PaddleOCR frequently misses.
+
     Args:
         image: Input image as numpy array (RGB or grayscale)
-        padding: Padding size in pixels (default: 15, tested optimal)
+        padding: Padding size in pixels for top/bottom/right (default: 15)
         color: Padding color value (default: 255 = white)
+        left_extra: Extra padding on left side (default: 30, total left = 45px)
 
     Returns:
         Padded image as numpy array
     """
+    left_padding = padding + left_extra
+
     if len(image.shape) == 2:
         # Grayscale
         padded = np.full(
-            (image.shape[0] + 2 * padding, image.shape[1] + 2 * padding),
+            (image.shape[0] + 2 * padding, image.shape[1] + padding + left_padding),
             color, dtype=np.uint8
         )
-        padded[padding:-padding, padding:-padding] = image
+        padded[padding:-padding, left_padding:-padding] = image
     else:
         # RGB/BGR
         padded = np.full(
-            (image.shape[0] + 2 * padding, image.shape[1] + 2 * padding, image.shape[2]),
+            (image.shape[0] + 2 * padding, image.shape[1] + padding + left_padding, image.shape[2]),
             color, dtype=np.uint8
         )
-        padded[padding:-padding, padding:-padding] = image
+        padded[padding:-padding, left_padding:-padding] = image
 
-    logger.debug(f"Added {padding}px padding: {image.shape} -> {padded.shape}")
+    logger.debug(f"Added asymmetric padding (left={left_padding}px, other={padding}px): {image.shape} -> {padded.shape}")
     return padded
 
 
@@ -477,6 +483,8 @@ class CaptchaSolver:
                 return PaddleOCR(
                     use_angle_cls=False,  # Disable rotation detection for simple CAPTCHAs
                     lang="en",
+                    det_db_box_thresh=0.3,  # Lower threshold to detect edge characters (default: 0.6)
+                    det_db_unclip_ratio=2.5,  # Expand bounding box to include edge chars (default: 1.5)
                 )
 
             if loop:
@@ -910,18 +918,17 @@ class CaptchaSolver:
                 # Fix 'z' (often confused with '2')
                 # Similar to 's', keep as is
 
-            # Step 4: Ensure exactly 6 characters
+            # Step 4: Validate length (don't pad - short text indicates OCR failure)
             target_length = self.settings.CAPTCHA_CHARACTER_LENGTH
 
             if len(text) < target_length:
-                # Pad with random alphanumeric (or repeat last char)
-                # Actually, better to pad with '0' or repeat pattern
-                padding = "0" * (target_length - len(text))
-                text = text + padding
+                # Short text likely means OCR missed characters - return as-is
+                # The improved OCR parameters should detect all characters
                 self.log.warning(
-                    "CAPTCHA text too short, padded",
+                    "CAPTCHA text too short - OCR may have missed characters",
                     original=raw_text,
-                    padded=text,
+                    length=len(text),
+                    expected=target_length,
                 )
             elif len(text) > target_length:
                 # Truncate to first 6 characters
