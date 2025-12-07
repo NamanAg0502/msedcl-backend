@@ -175,7 +175,7 @@ class JobProcessor:
             from src.automation.otp import OTPFetcher
 
             session_manager = SessionManager(db)
-            captcha_solver = CaptchaSolver()
+            captcha_solver = CaptchaSolver(self.settings)
             otp_fetcher = OTPFetcher(self.settings)
 
             # Create sync workflow
