@@ -209,7 +209,7 @@ class SyncWorkflow(BaseWorkflow):
 
             # STEP 5: Download latest bill
             self.log.info("Step 5: Downloading latest bill", bill_month=latest_bill["bill_month"])
-            page_helper = PageHelper(page)
+            page_helper = PageHelper(page, self.log)
 
             filepath = await self._download_single_bill(
                 page_helper=page_helper,

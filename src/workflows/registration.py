@@ -332,7 +332,7 @@ class RegistrationWorkflow(BaseWorkflow):
             self.log.info(f"Found {len(bills)} bills to download")
 
             # Download each bill
-            page_helper = PageHelper(page)
+            page_helper = PageHelper(page, self.log)
             for bill in bills:
                 if not bill.get("has_download_icon"):
                     self.log.warning(

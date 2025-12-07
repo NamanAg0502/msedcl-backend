@@ -36,7 +36,7 @@ class BasePortalAutomation:
         Returns:
             PageHelper wrapper
         """
-        return PageHelper(page)
+        return PageHelper(page, self.log)
 
     async def _wait_for_navigation(
         self, page: Page, timeout: int = 10000
