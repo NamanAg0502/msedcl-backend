@@ -1,18 +1,12 @@
-"""Job/Task service with distributed locking via FOR UPDATE SKIP LOCKED"""
+"""Job/Task service with business logic (refactored to use JobRepository)"""
 
-from datetime import datetime, date, timedelta
+from datetime import datetime
 from uuid import UUID
-from sqlalchemy import select, and_, text, insert, delete, update, or_, func, exists
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.logging import get_logger
 from src.models.task_log import TaskLog
-from src.models.tables import jobs, consumers
-from src.models.enums import (
-    JobStatus as JobStatusEnum,
-    JobType as JobTypeEnum,
-    ConsumerStatus,
-)
+from src.repositories.job_repository import JobRepository
 from src.schemas.task import JobStatus, JobType
 from src.utils.exceptions import (
     JobNotFoundError,
@@ -23,7 +17,11 @@ logger = get_logger(__name__)
 
 
 class JobService:
-    """Service layer for job/task operations"""
+    """Service layer for job/task business logic.
+
+    This service delegates database operations to JobRepository
+    and focuses on business logic and validation.
+    """
 
     def __init__(self, db: AsyncSession):
         """Initialize job service
@@ -32,6 +30,7 @@ class JobService:
             db: Async database session
         """
         self.db = db
+        self.repo = JobRepository(db)
 
     async def create_job(
         self,
@@ -51,24 +50,30 @@ class JobService:
             DatabaseError: If database operation fails
         """
         try:
-            job = TaskLog(
+            job_data = {
+                "consumer_id": consumer_id,
+                "task_type": task_type,
+                "status": JobStatus.PENDING.value,
+                "start_time": datetime.utcnow(),
+            }
+
+            job = await self.repo.create_job(job_data)
+            logger.info(
+                f"Created job: {job['id']} ({task_type}) for consumer {consumer_id}"
+            )
+
+            # Convert dict to TaskLog (for compatibility)
+            task_log = TaskLog(
+                id=job["id"],
                 consumer_id=consumer_id,
                 task_type=task_type,
                 status=JobStatus.PENDING.value,
-                start_time=datetime.utcnow(),
+                start_time=job_data["start_time"],
             )
 
-            self.db.add(job)
-            await self.db.flush()
-            await self.db.commit()
-
-            logger.info(
-                f"Created job: {job.id} ({task_type}) for consumer {consumer_id}"
-            )
-            return job
+            return task_log
 
         except Exception as e:
-            await self.db.rollback()
             logger.error(f"Failed to create job: {str(e)}")
             raise DatabaseError(f"Failed to create job: {str(e)}")
 
@@ -85,15 +90,27 @@ class JobService:
             JobNotFoundError: If job not found
         """
         try:
-            query = select(TaskLog).where(TaskLog.id == job_id)
-            result = await self.db.execute(query)
-            job = result.scalar_one_or_none()
-
+            job = await self.repo.get_job(job_id)
             if not job:
                 logger.warning(f"Job not found: {job_id}")
                 raise JobNotFoundError(f"Job {job_id} not found")
 
-            return job
+            # Convert dict to TaskLog
+            task_log = TaskLog(
+                id=job["id"],
+                consumer_id=job.get("consumer_id"),
+                task_type=job.get("type"),
+                status=job.get("status"),
+                start_time=job.get("created_at"),
+                end_time=job.get("completed_at"),
+                duration_seconds=job.get("duration_seconds"),
+                error_message=job.get("error"),
+                error_type=job.get("error_type"),
+                retry_count=job.get("attempt", 0),
+                result_data=job.get("result"),
+            )
+
+            return task_log
 
         except JobNotFoundError:
             raise
@@ -120,6 +137,11 @@ class JobService:
             JobNotFoundError: If no pending jobs available
             DatabaseError: If database operation fails
         """
+        # Note: This functionality is not in JobRepository yet
+        # Would need to be added for full refactoring
+        # For now, keep the original implementation
+        from sqlalchemy import select, and_
+
         try:
             # Build where clause
             where_clause = TaskLog.status == JobStatus.PENDING.value
@@ -189,38 +211,45 @@ class JobService:
             DatabaseError: If database operation fails
         """
         try:
-            job = await self.get_job_by_id(job_id)
-
-            job.status = status.value
-            job.end_time = datetime.utcnow()
-
-            # Calculate duration
-            if job.start_time and job.end_time:
-                duration = (job.end_time - job.start_time).total_seconds()
-                job.duration_seconds = duration
+            # Build update dict
+            updates = {
+                "status": status.value,
+                "completed_at": datetime.utcnow(),
+            }
 
             if error_message is not None:
-                job.error_message = error_message
+                updates["error"] = error_message
             if error_type is not None:
-                job.error_type = error_type
+                updates["error_type"] = error_type
             if retry_count is not None:
-                job.retry_count = retry_count
+                updates["attempt"] = retry_count
             if result_data is not None:
-                job.result_data = result_data
+                updates["result"] = result_data
 
-            await self.db.flush()
-            await self.db.commit()
+            # Update using repository
+            updated_job = await self.repo.update_job(job_id, updates)
 
-            logger.info(
-                f"Updated job status: {job_id} -> {status.value} "
-                f"({job.duration_seconds}s)"
+            logger.info(f"Updated job status: {job_id} -> {status.value}")
+
+            # Convert dict to TaskLog
+            task_log = TaskLog(
+                id=updated_job["id"],
+                consumer_id=updated_job.get("consumer_id"),
+                task_type=updated_job.get("type"),
+                status=updated_job.get("status"),
+                start_time=updated_job.get("created_at"),
+                end_time=updated_job.get("completed_at"),
+                error_message=updated_job.get("error"),
+                error_type=updated_job.get("error_type"),
+                retry_count=updated_job.get("attempt", 0),
+                result_data=updated_job.get("result"),
             )
-            return job
+
+            return task_log
 
         except JobNotFoundError:
             raise
         except Exception as e:
-            await self.db.rollback()
             logger.error(f"Failed to update job status: {str(e)}")
             raise DatabaseError(f"Failed to update job status: {str(e)}")
 
@@ -295,28 +324,35 @@ class JobService:
         """
         try:
             job = await self.get_job_by_id(job_id)
-            job.status = JobStatus.RETRY.value
-            job.retry_count += 1
-            job.end_time = datetime.utcnow()
+            new_retry_count = job.retry_count + 1
+
+            updates = {
+                "status": JobStatus.RETRY.value,
+                "attempt": new_retry_count,
+                "completed_at": datetime.utcnow(),
+            }
 
             if error_message:
-                job.error_message = error_message
+                updates["error"] = error_message
 
-            # Calculate duration
-            if job.start_time and job.end_time:
-                duration = (job.end_time - job.start_time).total_seconds()
-                job.duration_seconds = duration
+            updated_job = await self.repo.update_job(job_id, updates)
 
-            await self.db.flush()
-            await self.db.commit()
+            logger.info(f"Marked job for retry: {job_id} (attempt {new_retry_count})")
 
-            logger.info(f"Marked job for retry: {job_id} (attempt {job.retry_count})")
-            return job
+            # Convert dict to TaskLog
+            task_log = TaskLog(
+                id=updated_job["id"],
+                consumer_id=updated_job.get("consumer_id"),
+                task_type=updated_job.get("type"),
+                status=updated_job.get("status"),
+                retry_count=updated_job.get("attempt", 0),
+            )
+
+            return task_log
 
         except JobNotFoundError:
             raise
         except Exception as e:
-            await self.db.rollback()
             logger.error(f"Failed to retry job: {str(e)}")
             raise DatabaseError(f"Failed to retry job: {str(e)}")
 
@@ -343,6 +379,10 @@ class JobService:
         Raises:
             DatabaseError: If query fails
         """
+        # Note: This functionality is not in JobRepository yet
+        # Would need to be added for full refactoring
+        from sqlalchemy import select, and_
+
         try:
             # Build query
             query = select(TaskLog)
@@ -420,6 +460,8 @@ class JobService:
             JobNotFoundError: If no running job found
             DatabaseError: If query fails
         """
+        from sqlalchemy import select, and_
+
         try:
             query = select(TaskLog).where(
                 and_(
@@ -443,23 +485,11 @@ class JobService:
             raise DatabaseError(f"Failed to get running job: {str(e)}")
 
     # ============================================================================
-    # Scheduler methods (work with jobs table, not TaskLog)
+    # Scheduler methods (delegate to JobRepository)
     # ============================================================================
 
     async def get_consumers_due_for_sync(self, days_threshold: int = 37) -> list[UUID]:
-        """Get consumer IDs due for sync.
-
-        Query:
-        SELECT c.id
-        FROM consumers c
-        WHERE c.status = 'active'
-          AND (c.last_bill_date IS NULL OR c.last_bill_date + interval '{days} days' <= CURRENT_DATE)
-          AND NOT EXISTS (
-              SELECT 1 FROM jobs j
-              WHERE j.consumer_id = c.id
-                AND j.type = 'sync'
-                AND j.status IN ('pending', 'processing', 'waiting_retry')
-          )
+        """Get consumer IDs due for sync (business logic method)
 
         Args:
             days_threshold: Number of days after last_bill_date to consider due
@@ -470,41 +500,17 @@ class JobService:
         Raises:
             DatabaseError: If query fails
         """
+        # Note: This is now in ConsumerRepository.get_consumers_due_for_sync()
+        # But JobRepository also has this method for compatibility
+        # Delegate to repository
         try:
-            # Subquery to check for existing pending/processing/waiting_retry jobs
-            existing_jobs = select(jobs.c.id).where(
-                and_(
-                    jobs.c.consumer_id == consumers.c.id,
-                    jobs.c.type == JobTypeEnum.SYNC.value,
-                    jobs.c.status.in_(
-                        [
-                            JobStatusEnum.PENDING.value,
-                            JobStatusEnum.PROCESSING.value,
-                            JobStatusEnum.WAITING_RETRY.value,
-                        ]
-                    ),
-                )
+            # Import ConsumerRepository to use its method
+            from src.repositories.consumer_repository import ConsumerRepository
+
+            consumer_repo = ConsumerRepository(self.db)
+            consumer_ids = await consumer_repo.get_consumers_due_for_sync(
+                days_threshold=days_threshold
             )
-
-            # Main query
-            # If last_bill_date is NULL, consumer is due
-            # If last_bill_date + days_threshold <= today, consumer is due
-            # This means: last_bill_date <= today - days_threshold
-            cutoff_date = date.today() - timedelta(days=days_threshold)
-
-            query = select(consumers.c.id).where(
-                and_(
-                    consumers.c.status == ConsumerStatus.ACTIVE.value,
-                    or_(
-                        consumers.c.last_bill_date.is_(None),
-                        consumers.c.last_bill_date <= cutoff_date,
-                    ),
-                    ~exists(existing_jobs),
-                )
-            )
-
-            result = await self.db.execute(query)
-            consumer_ids = [row[0] for row in result.fetchall()]
 
             logger.info(
                 f"Found {len(consumer_ids)} consumers due for sync "
@@ -517,9 +523,7 @@ class JobService:
             raise DatabaseError(f"Failed to get consumers due for sync: {str(e)}")
 
     async def create_sync_jobs_bulk(self, consumer_ids: list[UUID]) -> int:
-        """Bulk create sync jobs.
-
-        Skip consumers that already have pending/processing/waiting_retry jobs.
+        """Bulk create sync jobs
 
         Args:
             consumer_ids: List of consumer UUIDs to create jobs for
@@ -530,73 +534,18 @@ class JobService:
         Raises:
             DatabaseError: If database operation fails
         """
-        if not consumer_ids:
-            logger.debug("No consumer IDs provided, skipping job creation")
-            return 0
-
         try:
-            # Find consumers that already have pending/processing/waiting_retry sync jobs
-            existing_query = (
-                select(jobs.c.consumer_id)
-                .where(
-                    and_(
-                        jobs.c.consumer_id.in_(consumer_ids),
-                        jobs.c.type == JobTypeEnum.SYNC.value,
-                        jobs.c.status.in_(
-                            [
-                                JobStatusEnum.PENDING.value,
-                                JobStatusEnum.PROCESSING.value,
-                                JobStatusEnum.WAITING_RETRY.value,
-                            ]
-                        ),
-                    )
-                )
-                .distinct()
-            )
-            result = await self.db.execute(existing_query)
-            existing_consumer_ids = {row[0] for row in result.fetchall()}
+            created_count = await self.repo.bulk_create_sync_jobs(consumer_ids)
 
-            # Filter out consumers that already have jobs
-            new_consumer_ids = [
-                cid for cid in consumer_ids if cid not in existing_consumer_ids
-            ]
-
-            if not new_consumer_ids:
-                logger.debug(
-                    f"All {len(consumer_ids)} consumers already have pending jobs"
-                )
-                return 0
-
-            # Prepare values for bulk insert
-            values = [
-                {
-                    "type": JobTypeEnum.SYNC.value,
-                    "consumer_id": consumer_id,
-                    "status": JobStatusEnum.PENDING.value,
-                    "priority": 1,
-                    "attempt": 0,
-                }
-                for consumer_id in new_consumer_ids
-            ]
-
-            # Bulk insert
-            stmt = insert(jobs).values(values)
-            await self.db.execute(stmt)
-            await self.db.commit()
-
-            logger.info(
-                f"Bulk created {len(new_consumer_ids)} sync jobs "
-                f"(skipped {len(existing_consumer_ids)} with existing jobs)"
-            )
-            return len(new_consumer_ids)
+            logger.info(f"Bulk created {created_count} sync jobs")
+            return created_count
 
         except Exception as e:
-            await self.db.rollback()
             logger.error(f"Failed to create sync jobs bulk: {str(e)}")
             raise DatabaseError(f"Failed to create sync jobs bulk: {str(e)}")
 
     async def delete_old_jobs(self, days_old: int = 30) -> int:
-        """Delete completed/failed jobs older than X days.
+        """Delete completed/failed jobs older than X days
 
         Args:
             days_old: Number of days to keep jobs
@@ -607,6 +556,13 @@ class JobService:
         Raises:
             DatabaseError: If database operation fails
         """
+        # Note: This would need to be added to JobRepository
+        # For now, keep direct implementation (TODO: add to repository)
+        from datetime import timedelta
+        from src.models.tables import jobs
+        from src.models.enums import JobStatus as JobStatusEnum
+        from sqlalchemy import delete, and_
+
         try:
             cutoff_date = datetime.utcnow() - timedelta(days=days_old)
 
@@ -638,12 +594,7 @@ class JobService:
             raise DatabaseError(f"Failed to delete old jobs: {str(e)}")
 
     async def reset_stale_waiting_jobs(self) -> int:
-        """Reset waiting_retry jobs that are too old.
-
-        If waiting_retry job is > 24 hours old (based on updated_at):
-        - Reset attempt to 0
-        - Set status to 'pending'
-        - Clear retry_after
+        """Reset waiting_retry jobs that are too old
 
         Returns:
             Number of jobs reset
@@ -651,6 +602,13 @@ class JobService:
         Raises:
             DatabaseError: If database operation fails
         """
+        # Note: This would need to be added to JobRepository
+        # For now, keep direct implementation (TODO: add to repository)
+        from datetime import timedelta
+        from src.models.tables import jobs
+        from src.models.enums import JobStatus as JobStatusEnum
+        from sqlalchemy import update, and_
+
         try:
             cutoff_time = datetime.utcnow() - timedelta(hours=24)
 
@@ -684,21 +642,21 @@ class JobService:
             raise DatabaseError(f"Failed to reset stale waiting jobs: {str(e)}")
 
     async def get_daily_stats(self) -> dict:
-        """Get stats for daily report.
+        """Get stats for daily report
 
         Returns:
-            Dictionary with stats:
-            {
-                'jobs_created_today': int,
-                'jobs_completed_yesterday': int,
-                'jobs_failed_yesterday': int,
-                'pending_jobs': int,
-                'stuck_consumers': int  # pending status > 24h
-            }
+            Dictionary with stats
 
         Raises:
             DatabaseError: If query fails
         """
+        # Note: This would need to be added to JobRepository
+        # For now, keep direct implementation (TODO: add to repository)
+        from datetime import timedelta
+        from src.models.tables import jobs, consumers
+        from src.models.enums import JobStatus as JobStatusEnum, JobType as JobTypeEnum, ConsumerStatus
+        from sqlalchemy import select, func, and_
+
         try:
             today_start = datetime.utcnow().replace(
                 hour=0, minute=0, second=0, microsecond=0

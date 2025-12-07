@@ -89,3 +89,6 @@ versions/__pycache__/
 
 # Claude Code settings
 .claude/
+
+# Uploads
+uploads
