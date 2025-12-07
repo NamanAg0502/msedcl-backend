@@ -139,27 +139,27 @@ class SyncWorkflow(BaseWorkflow):
 
             # STEP 2: Login to portal
             self.log.info("Step 2: Logging in to portal")
-            context = await self.browser_manager.new_context()
-            page = await context.new_page()
+            async with self.browser_manager.new_context() as context:
+                page = await context.new_page()
 
-            await self._execute_login_with_retries(
-                page=page,
-                login_name=consumer.login_name,
-                password=consumer.password_encrypted,
-            )
+                await self._execute_login_with_retries(
+                    page=page,
+                    login_name=consumer.login_name,
+                    password=consumer.password_encrypted,
+                )
 
-            # Save/update session
-            await self.session_manager.save_session(consumer_id, context)
-            self.log.info("Login successful, session saved")
+                # Save/update session
+                await self.session_manager.save_session(consumer_id, context)
+                self.log.info("Login successful, session saved")
 
-            # STEP 3: Navigate to bills
-            self.log.info("Step 3: Navigating to bill dashboard")
-            await self.bill_navigation.navigate_to_dashboard(page)
-            await self.bill_navigation.select_consumer(page)
+                # STEP 3: Navigate to bills
+                self.log.info("Step 3: Navigating to bill dashboard")
+                await self.bill_navigation.navigate_to_dashboard(page)
+                await self.bill_navigation.select_consumer(page)
 
-            # STEP 4: Extract bill list (first bill only)
-            self.log.info("Step 4: Checking for latest bill")
-            bills = await self.bill_navigation.extract_bill_list(page)
+                # STEP 4: Extract bill list (first bill only)
+                self.log.info("Step 4: Checking for latest bill")
+                bills = await self.bill_navigation.extract_bill_list(page)
 
             if not bills:
                 self.log.warning("No bills found")
