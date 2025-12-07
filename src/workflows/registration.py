@@ -21,7 +21,7 @@ from src.models.enums import ConsumerStatus
 from src.repositories.bill_repository import BillRepository
 from src.repositories.consumer_repository import ConsumerRepository
 from src.repositories.storage_repository import get_storage_repository
-from src.utils.date_parser import parse_bill_month
+from src.utils.date_parser import parse_bill_date
 from src.utils.exceptions import (
     BrowserAutomationException,
     DuplicateConsumerError,
@@ -439,7 +439,7 @@ class RegistrationWorkflow(BaseWorkflow):
                 # Parse bill month from filename (format: {consumer_no}_{month}.pdf)
                 filename = filepath.stem  # Remove .pdf
                 month_str = filename.split("_", 1)[1]  # Get "Oct-2025" part
-                bill_month = parse_bill_month(month_str)
+                bill_month = parse_bill_date(month_str)
 
                 # Check if bill already exists
                 if await self.bill_repo.exists(consumer_id, bill_month):

@@ -19,7 +19,7 @@ from src.core.config import settings
 from src.repositories.bill_repository import BillRepository
 from src.repositories.consumer_repository import ConsumerRepository
 from src.repositories.storage_repository import get_storage_repository
-from src.utils.date_parser import parse_bill_month
+from src.utils.date_parser import parse_bill_date
 from src.utils.exceptions import (
     BrowserAutomationException,
     ConsumerNotFoundError,
@@ -174,7 +174,7 @@ class SyncWorkflow(BaseWorkflow):
 
             # Get ONLY the latest bill (first row)
             latest_bill = bills[0]
-            bill_date = parse_bill_month(latest_bill["bill_month"])
+            bill_date = parse_bill_date(latest_bill["bill_month"])
 
             # Check if it's actually new
             if consumer.last_bill_date and bill_date <= consumer.last_bill_date:
@@ -448,7 +448,7 @@ class SyncWorkflow(BaseWorkflow):
             # Parse bill month from filename (format: {consumer_no}_{month}.pdf)
             filename = filepath.stem  # Remove .pdf
             month_str = filename.split("_", 1)[1]  # Get "Oct-2025" part
-            bill_month = parse_bill_month(month_str)
+            bill_month = parse_bill_date(month_str)
 
             # Read PDF content
             pdf_content = filepath.read_bytes()
