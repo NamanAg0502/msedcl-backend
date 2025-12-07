@@ -51,7 +51,7 @@ class Worker:
 
             # 2. Initialize database manager (for workflows)
             self.db_manager = DatabaseManager()
-            await self.db_manager.initialize(self.settings.DATABASE_URL)
+            await self.db_manager.initialize()
 
             # 3. Initialize browser manager
             self.browser = BrowserManager(self.settings)
