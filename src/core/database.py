@@ -36,8 +36,16 @@ class DatabaseManager:
 
         # Configure SSL for Supabase connections
         # Supabase requires SSL (equivalent to sslmode=require in psycopg2)
+        server_settings = {"application_name": settings.APP_NAME}
+
+        # Set search_path to use custom schema if specified
+        # Include both custom schema and public so extension functions are accessible
+        if settings.DATABASE_SCHEMA and settings.DATABASE_SCHEMA != "public":
+            server_settings["search_path"] = f"{settings.DATABASE_SCHEMA}, public"
+            logger.info(f"Database schema set to: {settings.DATABASE_SCHEMA} (with public for extensions)")
+
         connect_args = {
-            "server_settings": {"application_name": settings.APP_NAME},
+            "server_settings": server_settings,
             "timeout": 30,
             "command_timeout": 60,
         }

@@ -112,5 +112,3 @@ class OCRService:
 def get_ocr_service() -> OCRService:
     """Get OCR service instance"""
     return OCRService()
-
-

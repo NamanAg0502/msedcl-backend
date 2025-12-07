@@ -102,10 +102,15 @@ async def run_async_migrations() -> None:
 
     # Configure connection args for Supabase/PostgreSQL
     # Supabase requires SSL connections (equivalent to sslmode=require in psycopg2)
+    server_settings = {"application_name": "alembic_migration"}
+
+    # Set search_path to use custom schema if specified
+    # Include both custom schema and public so extension functions are accessible
+    if settings.DATABASE_SCHEMA and settings.DATABASE_SCHEMA != "public":
+        server_settings["search_path"] = f"{settings.DATABASE_SCHEMA}, public"
+
     connect_args = {
-        "server_settings": {
-            "application_name": "alembic_migration",
-        },
+        "server_settings": server_settings,
         "command_timeout": 60,  # 60 second timeout for migrations
         "timeout": 30,  # 30 second connection timeout
     }

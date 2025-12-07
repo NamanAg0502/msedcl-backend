@@ -6,18 +6,35 @@ from sqlalchemy.dialects.postgresql import UUID, JSONB
 import uuid
 
 from src.db.base import Base
+from src.core.config import settings
 
 
 class TaskLog(Base):
     """Task execution log for automation tracking"""
 
     __tablename__ = "task_logs"
+    __table_args__ = (
+        {"schema": settings.DATABASE_SCHEMA}
+        if settings.DATABASE_SCHEMA != "public"
+        else None
+    )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    consumer_id = Column(UUID(as_uuid=True), ForeignKey("consumers.id"), nullable=True, index=True)
+    consumer_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey(
+            f"{settings.DATABASE_SCHEMA}.consumers.id"
+            if settings.DATABASE_SCHEMA != "public"
+            else "consumers.id"
+        ),
+        nullable=True,
+        index=True,
+    )
 
     # Task information
-    task_type = Column(String(50), nullable=False, index=True)  # login, fetch_bill, download_pdf, etc.
+    task_type = Column(
+        String(50), nullable=False, index=True
+    )  # login, fetch_bill, download_pdf, etc.
     status = Column(String(20), nullable=False, index=True)  # running, success, failed
 
     # Execution details

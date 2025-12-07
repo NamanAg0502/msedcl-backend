@@ -20,7 +20,7 @@ from src.utils.exceptions import BillNotFoundError
 
 logger = get_logger(__name__)
 
-router = APIRouter(prefix="/api/v1/bills", tags=["Bills"])
+router = APIRouter(prefix="/bills", tags=["Bills"])
 
 
 @router.get("", response_model=PaginatedResponse[BillResponse])

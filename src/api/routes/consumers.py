@@ -23,13 +23,12 @@ from src.utils.exceptions import DuplicateConsumerError
 
 logger = get_logger(__name__)
 
-router = APIRouter(prefix="/api/v1/consumers", tags=["Consumers"])
+router = APIRouter(prefix="/consumers", tags=["Consumers"])
 
 
 @router.post("", response_model=ConsumerResponse, status_code=201)
 async def register_consumer(
     data: ConsumerCreate,
-    user_id: UUID = Depends(get_current_user_id),
     service: ConsumerService = Depends(get_consumer_service),
     job_service: JobService = Depends(get_job_service),
 ):
@@ -41,14 +40,6 @@ async def register_consumer(
     - Returns consumer with 'pending' status
     """
     try:
-        # Create consumer record using service
-        # Note: ConsumerService.create_consumer expects ConsumerCreate
-        # but we need to adapt it to work with user_id from auth
-        consumer_data = ConsumerCreate(
-            msedcl_consumer_id=data.msedcl_consumer_id,
-            user_id=user_id,
-        )
-
         # For now, create consumer directly since ConsumerService.create_consumer
         # may not handle user_id properly
         from src.models.consumer import Consumer
@@ -86,7 +77,7 @@ async def register_consumer(
         # Return response
         return ConsumerResponse(
             id=consumer.id,
-            msedcl_consumer_id=consumer.consumer_number,
+            msedcl_consumer_id=consumer.msedcl_consumer_id,
             status=ConsumerStatus.PENDING,
             last_bill_date=None,
             last_sync_at=None,

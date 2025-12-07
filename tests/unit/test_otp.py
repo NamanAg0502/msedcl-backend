@@ -42,8 +42,8 @@ class TestOTPEmailParser:
 
     def test_validate_otp_invalid_length(self):
         """Validate OTP rejects wrong length"""
-        assert OTPEmailParser.validate_otp("12345") is False  # Too short
-        assert OTPEmailParser.validate_otp("1234567") is False  # Too long
+        assert OTPEmailParser.validate_otp("123") is False  # Too short (< 4)
+        assert OTPEmailParser.validate_otp("12345678") is False  # Too long (> 7)
 
     def test_validate_otp_invalid_chars(self):
         """Validate OTP rejects non-numeric"""

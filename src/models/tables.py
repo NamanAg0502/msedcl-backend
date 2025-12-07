@@ -35,13 +35,6 @@ consumers = Table(
         server_default=func.gen_random_uuid(),
     ),
     Column(
-        "user_id",
-        UUID(as_uuid=True),
-        nullable=False,
-        unique=True,
-        comment="Foreign key to auth.users (Supabase auth)",
-    ),
-    Column(
         "msedcl_consumer_id",
         String(50),
         nullable=False,
@@ -53,6 +46,7 @@ consumers = Table(
         "login_name",
         String(100),
         nullable=False,
+        unique=True,
         comment="MSEDCL portal login username",
     ),
     Column(
@@ -65,7 +59,15 @@ consumers = Table(
         "email_assigned",
         String(255),
         nullable=False,
+        unique=True,
+        index=True,
         comment="Email address assigned to this consumer account",
+    ),
+    Column(
+        "mobile_number",
+        String(20),
+        nullable=True,
+        comment="Mobile number for consumer account",
     ),
     Column(
         "status",

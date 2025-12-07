@@ -2,8 +2,7 @@
 
 from datetime import date, datetime
 from typing import Optional
-from uuid import UUID
-from pydantic import BaseModel, Field, field_validator
+from pydantic import Field, field_validator
 
 from src.schemas.base import BaseSchema, UUIDMixin
 from src.models.enums import ConsumerStatus
@@ -41,7 +40,6 @@ class ConsumerCreate(BaseSchema):
         max_length=50,
         description="MSEDCL consumer number (alphanumeric, 5-50 chars)",
     )
-    user_id: UUID = Field(..., description="User ID from auth system")
 
     @field_validator("msedcl_consumer_id", mode="before")
     @classmethod

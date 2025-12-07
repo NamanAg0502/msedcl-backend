@@ -4,10 +4,10 @@
 class MSEDCLException(Exception):
     """Base exception for MSEDCL automation"""
 
-    def __init__(self, message: str, error_code: str = None):
+    def __init__(self, message: str, error_code: str = ""):
         super().__init__(message)
         self.message = message
-        self.error_code = error_code or self._get_error_code()
+        self.error_code = error_code if error_code else self._get_error_code()
 
     def _get_error_code(self) -> str:
         """Get error code from exception class name"""
@@ -53,6 +53,12 @@ class CAPTCHAException(MSEDCLException):
 
 class OTPError(MSEDCLException):
     """Exception during OTP fetching"""
+
+    pass
+
+
+class RegistrationException(MSEDCLException):
+    """Exception during registration attempt"""
 
     pass
 

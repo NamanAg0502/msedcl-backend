@@ -1,5 +1,7 @@
 """FastAPI application factory"""
 
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -20,6 +22,20 @@ from src.utils.exceptions import MSEDCLException as MSEDCLBaseException
 logger = get_logger(__name__)
 
 
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Application lifespan event handler"""
+    # Startup
+    logger.info("Application startup")
+    await db.initialize()
+
+    yield
+
+    # Shutdown
+    logger.info("Application shutdown")
+    await db.close()
+
+
 def create_app() -> FastAPI:
     """Create and configure FastAPI application"""
     app = FastAPI(
@@ -27,11 +43,12 @@ def create_app() -> FastAPI:
         version="1.0.0",
         docs_url="/docs" if settings.ENVIRONMENT != "production" else None,
         openapi_url="/openapi.json" if settings.ENVIRONMENT != "production" else None,
+        lifespan=lifespan,
     )
 
     # Setup logging
     setup_logging()
-    logger.info(f"Starting MSEDCL Automation API v1.0.0")
+    logger.info("Starting MSEDCL Automation API v1.0.0")
 
     # Add middleware (order matters - first added is outermost)
     # Request ID middleware (adds X-Request-ID header)
@@ -85,21 +102,6 @@ def create_app() -> FastAPI:
                 "error_code": "INTERNAL_ERROR",
             },
         )
-
-    # Lifecycle events
-    @app.on_event("startup")
-    async def startup():
-        """Application startup"""
-        logger.info("Application startup")
-        # Initialize database
-        await db.initialize()
-
-    @app.on_event("shutdown")
-    async def shutdown():
-        """Application shutdown"""
-        logger.info("Application shutdown")
-        # Close database connections
-        await db.close()
 
     # Root endpoint
     @app.get("/")

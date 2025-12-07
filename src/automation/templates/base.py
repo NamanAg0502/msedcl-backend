@@ -19,8 +19,8 @@ logger = structlog.get_logger()
 class CaptchaSolver(Protocol):
     """Protocol for CAPTCHA solving"""
 
-    async def solve(self, image_bytes: bytes) -> str:
-        """Solve CAPTCHA from image bytes, returns CAPTCHA text"""
+    async def solve(self, image_bytes: bytes) -> tuple[str, float]:
+        """Solve CAPTCHA from image bytes, returns (CAPTCHA text, confidence)"""
         ...
 
 
@@ -46,12 +46,11 @@ class BaseAutomation(ABC):
         page: Page,
         consumer: dict,
         session_manager: SessionManager,
-        captcha_solver: CaptchaSolver,
-        otp_fetcher: OTPFetcher,
         log: structlog.BoundLogger,
+        otp_fetcher: OTPFetcher | None = None,
+        captcha_solver: CaptchaSolver | None = None,
     ):
         self.page = PageHelper(page, log)
-        self.consumer = consumer
         self.session_manager = session_manager
         self.captcha = captcha_solver
         self.otp = otp_fetcher
@@ -77,7 +76,7 @@ class BaseAutomation(ABC):
     async def download_bill(self, bill_info: dict) -> bytes:
         """Download single bill PDF, return bytes"""
 
-    async def solve_captcha_with_retry(self, max_attempts: int = 3) -> str:
+    async def solve_captcha_with_retry(self, max_attempts: int = 3) -> str | None:
         """
         Solve CAPTCHA with retry logic.
 

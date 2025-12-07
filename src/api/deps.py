@@ -1,6 +1,6 @@
 """Dependencies for API routes"""
 
-from typing import AsyncGenerator
+from typing import AsyncGenerator, cast
 from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -13,7 +13,12 @@ from src.services.storage import StorageClient
 from src.services.consumer import ConsumerService
 from src.services.bill import BillService
 from src.services.job import JobService
-from src.models.consumer import Consumer
+from src.services.login import LoginService
+from src.services.register import RegisterService
+from src.services.bill_download import BillDownloadService
+from src.services.bill_sync import BillSyncService
+from src.services.session_restoration import SessionRestorationService
+from src.storage.supabase_client import SupabaseStorageClient
 from src.schemas.consumer import ConsumerResponse
 from src.utils.exceptions import ConsumerNotFoundError
 
@@ -21,6 +26,12 @@ logger = get_logger(__name__)
 
 # Storage client singleton
 _storage_client: StorageClient | None = None
+_supabase_storage_client: SupabaseStorageClient | None = None
+
+# Browser manager singleton
+_browser_manager = None
+_captcha_solver = None
+_otp_fetcher = None
 
 
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
@@ -35,6 +46,14 @@ async def get_storage() -> StorageClient:
     if _storage_client is None:
         _storage_client = StorageClient()
     return _storage_client
+
+
+async def get_supabase_storage() -> SupabaseStorageClient:
+    """Supabase storage client dependency"""
+    global _supabase_storage_client
+    if _supabase_storage_client is None:
+        _supabase_storage_client = SupabaseStorageClient()
+    return _supabase_storage_client
 
 
 async def get_consumer_service(
@@ -57,6 +76,164 @@ async def get_job_service(
 ) -> JobService:
     """Job service dependency"""
     return JobService(db)
+
+
+async def get_login_service(
+    db: AsyncSession = Depends(get_db),
+) -> LoginService:
+    """Login service dependency with all required components"""
+    global _browser_manager, _captcha_solver, _otp_fetcher
+
+    # Initialize browser manager if not already done
+    if _browser_manager is None:
+        from src.automation.browser import BrowserManager
+
+        _browser_manager = BrowserManager(settings)
+        # Start browser manager (idempotent)
+        if not _browser_manager.browser:
+            await _browser_manager.start()
+
+    # Initialize CAPTCHA solver if not already done
+    if _captcha_solver is None:
+        from src.automation.captcha import CaptchaSolver
+
+        _captcha_solver = CaptchaSolver(settings)
+        await _captcha_solver.initialize()
+
+    # Initialize OTP fetcher if not already done
+    if _otp_fetcher is None:
+        from src.automation.otp import OTPFetcher
+
+        _otp_fetcher = OTPFetcher(settings)
+
+    # Initialize session manager
+    from src.automation.session_manager import SessionManager
+
+    session_manager = SessionManager(db)
+
+    return LoginService(
+        db=db,
+        browser_manager=_browser_manager,
+        session_manager=session_manager,
+        captcha_solver=_captcha_solver,
+        otp_fetcher=_otp_fetcher,
+    )
+
+
+async def get_register_service(
+    db: AsyncSession = Depends(get_db),
+) -> RegisterService:
+    """Register service dependency with all required components"""
+    global _browser_manager, _captcha_solver, _otp_fetcher
+
+    # Initialize browser manager if not already done
+    if _browser_manager is None:
+        from src.automation.browser import BrowserManager
+
+        _browser_manager = BrowserManager(settings)
+        # Start browser manager (idempotent)
+        if not _browser_manager.browser:
+            await _browser_manager.start()
+
+    # Initialize OTP fetcher if not already done
+    if _otp_fetcher is None:
+        from src.automation.otp import OTPFetcher
+
+        _otp_fetcher = OTPFetcher(settings)
+
+    # Initialize session manager
+    from src.automation.session_manager import SessionManager
+
+    session_manager = SessionManager(db)
+
+    return RegisterService(
+        db=db,
+        browser_manager=_browser_manager,
+        session_manager=session_manager,
+        otp_fetcher=_otp_fetcher,
+    )
+
+
+async def get_bill_sync_service(
+    db: AsyncSession = Depends(get_db),
+) -> BillSyncService:
+    """Bill sync service dependency"""
+    global _browser_manager, _captcha_solver, _otp_fetcher, _supabase_storage_client
+
+    if _browser_manager is None:
+        from src.automation.browser import BrowserManager
+
+        _browser_manager = BrowserManager(settings)
+        await _browser_manager.start()
+
+    if _captcha_solver is None:
+        from src.automation.captcha import CaptchaSolver
+
+        """Bill sync service dependency"""
+        _captcha_solver = CaptchaSolver(settings)
+        await _captcha_solver.initialize()
+
+    if _otp_fetcher is None:
+        from src.automation.otp import OTPFetcher
+
+        _otp_fetcher = OTPFetcher(settings)
+
+    if _storage_client is None:
+        from src.storage.supabase_client import SupabaseStorageClient
+
+        _supabase_storage_client = SupabaseStorageClient()
+
+    # Initialize session manager
+    from src.automation.session_manager import SessionManager
+
+    session_manager = SessionManager(db)
+
+    return BillSyncService(
+        db=db,
+        browser_manager=_browser_manager,
+        session_manager=session_manager,
+        captcha_solver=_captcha_solver,
+        otp_fetcher=_otp_fetcher,
+        storage_client=cast(SupabaseStorageClient, _supabase_storage_client),
+    )
+
+
+async def get_bill_download_service(
+    db: AsyncSession = Depends(get_db),
+    storage_client: SupabaseStorageClient = Depends(get_supabase_storage),
+) -> BillDownloadService:
+    """Bill download service dependency"""
+    return BillDownloadService(
+        db=db,
+        storage_client=storage_client,
+    )
+
+
+async def get_session_restoration_service(
+    db: AsyncSession = Depends(get_db),
+) -> SessionRestorationService:
+    """Session restoration service dependency"""
+    global _browser_manager
+
+    # Initialize browser manager if not already done
+    if _browser_manager is None:
+        from src.automation.browser import BrowserManager
+
+        _browser_manager = BrowserManager(settings)
+        # Start browser manager (idempotent)
+        if not _browser_manager.browser:
+            await _browser_manager.start()
+
+    # Initialize session manager
+    from src.automation.session_manager import SessionManager
+
+    session_manager = SessionManager(db)
+
+    return SessionRestorationService(
+        db=db,
+        browser_manager=_browser_manager,
+        session_manager=session_manager,
+    )
 
 
 async def get_current_user_id(
@@ -134,7 +311,7 @@ async def get_current_consumer(
 
         return ConsumerResponse(
             id=consumer.id,
-            msedcl_consumer_id=consumer.consumer_number,
+            msedcl_consumer_id=consumer.msedcl_consumer_id,
             status=consumer_status,
             last_bill_date=consumer.last_bill_date,
             last_sync_at=(

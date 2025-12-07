@@ -11,7 +11,22 @@
       "Bash(ALEMBIC_OFFLINE_MODE=1 alembic:*)",
       "Bash(grep:*)",
       "Bash(ls:*)",
-      "Bash(xargs ls:*)"
+      "Bash(xargs ls:*)",
+      "Bash(alembic revision:*)",
+      "Bash(mkdir:*)",
+      "Bash(alembic upgrade:*)",
+      "Bash(alembic downgrade:*)",
+      "Bash(.venv/bin/pip install:*)",
+      "Bash(.venv/bin/python:*)",
+      "Bash(.venv/bin/pytest tests/unit/test_otp.py -v)",
+      "Bash(.venv/bin/alembic revision:*)",
+      "Bash(.venv/bin/alembic upgrade:*)",
+      "Bash(find:*)",
+      "Bash(psql:*)",
+      "Bash(.venv/bin/alembic:*)",
+      "Bash(pkill:*)",
+      "Bash(wait)",
+      "Bash(curl:*)"
     ],
     "deny": [],
     "ask": []

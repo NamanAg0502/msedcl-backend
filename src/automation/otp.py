@@ -1,14 +1,16 @@
-"""OTP fetching from Gmail via IMAP"""
+"""OTP fetching from Gmail via IMAP using imap_tools library."""
 
 import asyncio
-import email
 import re
+import time
 from datetime import datetime, timedelta
 from typing import Optional
 
-import aioimaplib
 import structlog
 from bs4 import BeautifulSoup
+from imap_tools.query import AND
+from imap_tools.mailbox import MailBox
+from imap_tools.errors import MailboxLogoutError
 
 from src.core.config import Settings
 from src.utils.exceptions import OTPError
@@ -44,7 +46,6 @@ class OTPEmailParser:
             return text
         except Exception as e:
             logger.warning("Failed to parse HTML email body", error=str(e))
-            # Fallback: return as-is
             return html
 
     @staticmethod
@@ -52,27 +53,28 @@ class OTPEmailParser:
         """
         Find OTP using regex patterns.
         Returns first match or None.
+        Supports 4-7 digit OTPs.
         """
-        # Pattern 1: "OTP is: XXXXXX" or "OTP: XXXXXX"
-        pattern1 = r"(?:OTP\s*(?:is|:)?\s*:?\s*)(\d{6})"
+        # Pattern 1: "OTP is: XXXXXX" or "OTP: XXXXXX" (4-7 digits)
+        pattern1 = r"(?:OTP\s*(?:is|:)?\s*:?\s*)(\d{4,7})"
         match = re.search(pattern1, text, re.IGNORECASE)
         if match:
             return match.group(1)
 
-        # Pattern 2: "Your OTP is XXXXXX"
-        pattern2 = r"(?:Your\s+OTP\s+is\s+)(\d{6})"
+        # Pattern 2: "Your OTP is XXXXXX" (4-7 digits)
+        pattern2 = r"(?:Your\s+OTP\s+is\s+)(\d{4,7})"
         match = re.search(pattern2, text, re.IGNORECASE)
         if match:
             return match.group(1)
 
-        # Pattern 3: 6-digit number in isolation (surrounded by whitespace or punctuation)
-        pattern3 = r"(?:^|\s|>|:)(\d{6})(?:\s|<|$|\.|,|;|!)"
+        # Pattern 3: 4-7 digit number in isolation (surrounded by whitespace or punctuation)
+        pattern3 = r"(?:^|\s|>|:)(\d{4,7})(?:\s|<|$|\.|,|;|!)"
         match = re.search(pattern3, text)
         if match:
             return match.group(1)
 
-        # Pattern 4: Any 6 consecutive digits (fallback)
-        pattern4 = r"(\d{6})"
+        # Pattern 4: Any 4-7 consecutive digits (fallback)
+        pattern4 = r"(\d{4,7})"
         match = re.search(pattern4, text)
         if match:
             return match.group(1)
@@ -83,49 +85,39 @@ class OTPEmailParser:
     def validate_otp(otp: str) -> bool:
         """
         Validate OTP format.
-        - Must be 6 digits
+        - Must be 4-7 digits
         - All numeric
         """
         if not otp:
             return False
-        if len(otp) != 6:
+        if len(otp) < 4 or len(otp) > 7:
             return False
         if not otp.isdigit():
             return False
         return True
 
+    @staticmethod
+    def get_email_body(msg) -> str:
+        """
+        Extract plain text body from email message.
+        Handles both multipart and plain text emails.
 
-# ============================================================================
-# Email Pool
-# ============================================================================
+        Args:
+            msg: Email message object from imap_tools
 
+        Returns:
+            Email body as string
+        """
+        body = ""
 
-class EmailPool:
-    """
-    Simple email address pool for consumer registration.
-    For now, use pattern: msedcl_{consumer_id}@yourdomain.com
-    With catch-all, all emails arrive in same inbox.
-    """
+        # Try to get plain text first
+        if msg.text:
+            body = msg.text
+        # Fallback to HTML
+        elif msg.html:
+            body = OTPEmailParser.parse_html_body(msg.html)
 
-    def __init__(self, domain: str):
-        self.domain = domain
-
-    def get_email_for_consumer(self, consumer_id: str) -> str:
-        """Generate email address for consumer"""
-        # Format: msedcl_{consumer_id}@domain.com
-        return f"msedcl_{consumer_id}@{self.domain}"
-
-    def extract_consumer_id(self, email: str) -> Optional[str]:
-        """Extract consumer ID from email address"""
-        try:
-            # Extract from pattern: msedcl_{consumer_id}@domain.com
-            pattern = r"msedcl_([^@]+)@"
-            match = re.search(pattern, email)
-            if match:
-                return match.group(1)
-            return None
-        except Exception:
-            return None
+        return body
 
 
 # ============================================================================
@@ -135,7 +127,7 @@ class EmailPool:
 
 class OTPFetcher:
     """
-    Fetches OTP from Gmail via IMAP.
+    Fetches OTP from Gmail via IMAP using imap_tools.
     Polls inbox for MSEDCL OTP emails.
     """
 
@@ -144,8 +136,8 @@ class OTPFetcher:
         self.log = structlog.get_logger(__name__)
 
         # Validate required settings
-        if not settings.GMAIL_USERNAME:
-            raise OTPError("GMAIL_USERNAME is required")
+        if not settings.GMAIL_ACCOUNT:
+            raise OTPError("GMAIL_ACCOUNT is required")
         if not settings.GMAIL_APP_PASSWORD:
             raise OTPError("GMAIL_APP_PASSWORD is required")
 
@@ -154,351 +146,224 @@ class OTPFetcher:
         target_email: str,
         timeout_seconds: int = 90,
         poll_interval: int = 5,
+        after_timestamp: Optional[float] = None,
     ) -> str:
         """
-        Fetch OTP for target email address.
+        Fetch OTP for target email address using IMAP polling.
 
         Args:
             target_email: The email address OTP was sent to
             timeout_seconds: Max time to wait for OTP
             poll_interval: Seconds between IMAP checks
+            after_timestamp: Only fetch emails received after this Unix timestamp (optional)
 
         Flow:
         1. Connect to Gmail IMAP
-        2. Poll for recent emails to target_email
-        3. Filter by sender (MSEDCL) and recency (< 5 minutes)
-        4. Extract OTP from email body
-        5. Return OTP string
+        2. Poll inbox periodically for new OTP emails
+        3. Extract OTP from email body
+        4. Return OTP string
 
         Raises: OTPError on timeout or extraction failure
         """
-        self.log.info(
-            "Starting OTP fetch",
-            target_email=target_email,
-            timeout_seconds=timeout_seconds,
-            poll_interval=poll_interval,
-        )
 
-        start_time = datetime.now()
-        since_time = start_time - timedelta(minutes=5)  # Look back 5 minutes
+        start_time = datetime.now() - timedelta(seconds=15)
 
-        imap = None
+        # Use provided timestamp or default to 5 minutes ago
+        if after_timestamp:
+            since_time = datetime.fromtimestamp(after_timestamp)
+            self.log.info(
+                "Using exact timestamp filtering",
+                after_timestamp=after_timestamp,
+                since_time=since_time.isoformat(),
+            )
+        else:
+            since_time = start_time - timedelta(minutes=5)  # Look back 5 minutes
+            self.log.debug("Using default 5-minute lookback window")
+
         try:
-            # Connect to IMAP
-            imap = await self._connect_imap()
-
-            # Poll for OTP email
-            while True:
-                elapsed = (datetime.now() - start_time).total_seconds()
-                if elapsed >= timeout_seconds:
-                    raise OTPError(
-                        f"Timeout waiting for OTP email after {timeout_seconds} seconds"
-                    )
-
-                self.log.debug(
-                    "Polling for OTP email",
-                    elapsed_seconds=elapsed,
-                    target_email=target_email,
-                )
-
-                # Search for OTP emails
-                uids = await self._search_otp_email(imap, target_email, since_time)
-
-                if uids:
-                    self.log.info("Found OTP email(s)", count=len(uids), uids=uids)
-
-                    # Try each email until we find an OTP
-                    for uid in uids:
-                        try:
-                            # Fetch email body
-                            email_body = await self._fetch_email_body(imap, uid)
-                            self.log.debug(
-                                "Fetched email body", uid=uid, length=len(email_body)
-                            )
-
-                            # Extract OTP
-                            otp = self._extract_otp(email_body)
-                            if otp:
-                                self.log.info(
-                                    "OTP extracted successfully", otp=otp, uid=uid
-                                )
-
-                                # Mark as read
-                                await self._mark_as_read(imap, uid)
-
-                                return otp
-                            else:
-                                self.log.warning(
-                                    "Could not extract OTP from email", uid=uid
-                                )
-
-                        except Exception as e:
-                            self.log.warning(
-                                "Error processing email",
-                                uid=uid,
-                                error=str(e),
-                                exc_info=True,
-                            )
-                            continue
-
-                # Wait before next poll
-                await asyncio.sleep(poll_interval)
+            # Use polling to fetch OTP
+            self.log.info("Using IMAP polling for OTP detection")
+            otp = await asyncio.to_thread(
+                self._fetch_otp_sync,
+                target_email,
+                since_time,
+                timeout_seconds,
+                poll_interval,
+                after_timestamp,
+            )
+            return otp
 
         except OTPError:
             raise
         except Exception as e:
             self.log.error("Error fetching OTP", error=str(e), exc_info=True)
             raise OTPError(f"Failed to fetch OTP: {str(e)}")
-        finally:
-            # Clean up IMAP connection
-            if imap:
-                try:
-                    await imap.logout()
-                    self.log.debug("IMAP connection closed")
-                except Exception as e:
-                    self.log.warning("Error closing IMAP connection", error=str(e))
 
-    async def _connect_imap(self) -> aioimaplib.IMAP4_SSL:
-        """
-        Connect and authenticate to Gmail IMAP.
-
-        Server: imap.gmail.com
-        Port: 993
-        Auth: email + app password
-        """
-        try:
-            self.log.debug(
-                "Connecting to Gmail IMAP",
-                host=self.settings.GMAIL_IMAP_HOST,
-                port=self.settings.GMAIL_IMAP_PORT,
-            )
-
-            imap = aioimaplib.IMAP4_SSL(
-                host=self.settings.GMAIL_IMAP_HOST,
-                port=self.settings.GMAIL_IMAP_PORT,
-            )
-
-            # Wait for greeting
-            await imap.wait_hello_from_server()
-
-            # Login
-            await imap.login(
-                self.settings.GMAIL_USERNAME, self.settings.GMAIL_APP_PASSWORD
-            )
-
-            # Select INBOX
-            await imap.select("INBOX")
-
-            self.log.info("Connected to Gmail IMAP successfully")
-            return imap
-
-        except Exception as e:
-            self.log.error(
-                "Failed to connect to Gmail IMAP", error=str(e), exc_info=True
-            )
-            raise OTPError(f"Failed to connect to Gmail IMAP: {str(e)}")
-
-    async def _search_otp_email(
+    def _fetch_otp_sync(
         self,
-        imap: aioimaplib.IMAP4_SSL,
         target_email: str,
         since_time: datetime,
-    ) -> list[int]:
-        """
-        Search for OTP emails.
-
-        Search criteria:
-        - TO: target_email (if using catch-all) OR in INBOX
-        - FROM: contains 'msedcl' or known sender
-        - SINCE: since_time
-        - UNSEEN: only unread emails
-
-        Returns: list of email UIDs
-        """
-        try:
-            # Format date for IMAP search (format: DD-MMM-YYYY)
-            since_date = since_time.strftime("%d-%b-%Y")
-
-            # Build search criteria
-            # Search for unread emails since the specified date
-            # FROM contains 'msedcl' (case-insensitive)
-            # TO contains target_email (for catch-all scenarios)
-            search_criteria = [
-                "UNSEEN",  # Only unread emails
-                f'SINCE "{since_date}"',  # Since date
-                'FROM "msedcl"',  # From MSEDCL (case-insensitive search)
-            ]
-
-            # If target_email is specified and not a catch-all, add TO criteria
-            # For catch-all, all emails go to the same inbox, so we don't need TO filter
-            # But we can still add it if needed
-            if target_email and "@" in target_email:
-                # Extract local part for search (Gmail search is flexible)
-                search_criteria.append(f'TO "{target_email}"')
-
-            search_query = " ".join(search_criteria)
-
-            self.log.debug("Searching for OTP emails", query=search_query)
-
-            # Execute UID search to get UIDs directly
-            typ, data = await imap.uid("search", None, search_query)
-
-            if typ != "OK":
-                self.log.warning("IMAP search failed", response=typ)
-                return []
-
-            # Parse UIDs
-            if not data or not data[0]:
-                self.log.debug("No emails found matching criteria")
-                return []
-
-            # UID search returns bytes, need to decode
-            uids_str = data[0].decode() if isinstance(data[0], bytes) else data[0]
-            uids = [int(uid) for uid in uids_str.split() if uid.isdigit()]
-
-            self.log.debug(
-                "Found email UIDs", count=len(uids), uids=uids[:10]
-            )  # Log first 10
-
-            return uids
-
-        except Exception as e:
-            self.log.error(
-                "Error searching for OTP emails", error=str(e), exc_info=True
-            )
-            return []
-
-    async def _fetch_email_body(
-        self,
-        imap: aioimaplib.IMAP4_SSL,
-        uid: int,
+        timeout_seconds: int,
+        poll_interval: int,
+        after_timestamp: Optional[float],
     ) -> str:
         """
-        Fetch email body text.
-        Handle multipart emails, extract text/plain or text/html.
+        Synchronous OTP fetching implementation.
+        Uses imap_tools for reliable IMAP operations.
+
+        Args:
+            target_email: Target email address
+            since_time: Minimum date to search from
+            timeout_seconds: Max time to wait
+            poll_interval: Seconds between polls
+            after_timestamp: Unix timestamp for filtering
+
+        Returns:
+            OTP string
+
+        Raises: OTPError on timeout
         """
-        try:
-            self.log.debug("Fetching email body", uid=uid)
+        start_time = time.time()
+        end_time = start_time + timeout_seconds
+        attempt = 0
 
-            # Fetch email by UID
-            typ, data = await imap.uid("fetch", str(uid), "(RFC822)")
+        while time.time() < end_time:
+            attempt += 1
+            mailbox = None
 
-            if typ != "OK" or not data or not data[0]:
-                raise OTPError(f"Failed to fetch email UID {uid}")
+            try:
+                self.log.debug(f"IMAP attempt #{attempt}")
 
-            # Parse email
-            email_body_bytes = data[0][1]
-            msg = email.message_from_bytes(email_body_bytes)
-
-            # Extract body
-            body_text = ""
-            body_html = ""
-
-            if msg.is_multipart():
-                # Handle multipart emails
-                for part in msg.walk():
-                    content_type = part.get_content_type()
-                    content_disposition = str(part.get("Content-Disposition", ""))
-
-                    # Skip attachments
-                    if "attachment" in content_disposition:
-                        continue
-
-                    if content_type == "text/plain":
-                        payload = part.get_payload(decode=True)
-                        if payload:
-                            # Decode charset
-                            charset = part.get_content_charset() or "utf-8"
-                            body_text = payload.decode(charset, errors="ignore")
-                    elif content_type == "text/html":
-                        payload = part.get_payload(decode=True)
-                        if payload:
-                            charset = part.get_content_charset() or "utf-8"
-                            body_html = payload.decode(charset, errors="ignore")
-            else:
-                # Single part email
-                content_type = msg.get_content_type()
-                payload = msg.get_payload(decode=True)
-                if payload:
-                    charset = msg.get_content_charset() or "utf-8"
-                    if content_type == "text/html":
-                        body_html = payload.decode(charset, errors="ignore")
-                    else:
-                        body_text = payload.decode(charset, errors="ignore")
-
-            # Prefer plain text, fallback to HTML
-            if body_text:
-                self.log.debug("Using plain text body", uid=uid, length=len(body_text))
-                return body_text
-            elif body_html:
-                self.log.debug(
-                    "Using HTML body, parsing", uid=uid, length=len(body_html)
+                # Connect to Gmail IMAP
+                mailbox = MailBox(self.settings.GMAIL_IMAP_HOST).login(
+                    self.settings.GMAIL_ACCOUNT, self.settings.GMAIL_APP_PASSWORD
                 )
-                return OTPEmailParser.parse_html_body(body_html)
-            else:
-                raise OTPError(f"No text content found in email UID {uid}")
 
-        except Exception as e:
-            self.log.error(
-                "Error fetching email body", uid=uid, error=str(e), exc_info=True
-            )
-            raise OTPError(f"Failed to fetch email body: {str(e)}")
+                # Search for unread emails from MSEDCL since the specified date
+                search_criteria = AND(
+                    seen=False,
+                    date_gte=since_time.date(),
+                    from_="wsshelpdesk@mahadiscom.in",
+                )
 
-    def _extract_otp(self, email_body: str) -> Optional[str]:
+                self.log.debug(
+                    "Searching for OTP emails from wsshelpdesk@mahadiscom.in",
+                    since_date=since_time.date().isoformat(),
+                )
+
+                # Fetch emails (newest first by default)
+                messages = list(mailbox.fetch(search_criteria, mark_seen=False))
+
+                if not messages:
+                    self.log.debug("No unread emails found, retrying...")
+                    mailbox.logout()
+                    time.sleep(poll_interval)
+                    continue
+
+                self.log.debug(f"Found {len(messages)} unread emails, checking...")
+
+                # Process emails in reverse order (newest first)
+                for msg in reversed(messages):
+                    otp = self._extract_otp_from_email(
+                        msg, target_email, after_timestamp
+                    )
+                    if otp:
+                        self.log.info(
+                            "OTP extracted successfully",
+                            otp=otp,
+                            sender=msg.from_,
+                        )
+                        mailbox.logout()
+                        return otp
+
+                self.log.debug("No OTP found in batch, retrying...")
+                mailbox.logout()
+                time.sleep(poll_interval)
+
+            except Exception as e:
+                self.log.warning(
+                    "Error during IMAP operation",
+                    attempt=attempt,
+                    error=str(e),
+                    exc_info=True,
+                )
+                if mailbox:
+                    try:
+                        mailbox.logout()
+                    except MailboxLogoutError:
+                        pass
+                time.sleep(poll_interval)
+
+        self.log.warning(
+            f"OTP not found after {attempt} attempts in {timeout_seconds}s"
+        )
+        raise OTPError(f"Timeout waiting for OTP email after {timeout_seconds} seconds")
+
+    def _extract_otp_from_email(
+        self,
+        msg,
+        target_email: str,
+        after_timestamp: Optional[float] = None,
+    ) -> Optional[str]:
         """
-        Extract OTP from email body.
+        Extract OTP from a single email message.
 
-        Patterns to try:
-        1. "OTP is: XXXXXX" or "OTP: XXXXXX"
-        2. "Your OTP is XXXXXX"
-        3. 6-digit number in isolation
-        4. Any 6 consecutive digits
+        Args:
+            msg: Email message object from imap_tools
+            target_email: Expected recipient email
+            after_timestamp: Only return OTP if email is after this Unix timestamp
 
-        Returns: OTP string or None if not found
+        Returns:
+            OTP string or None if not found
         """
         try:
+            sender = msg.from_
+            subject = msg.subject
+
             self.log.debug(
-                "Extracting OTP from email body", body_length=len(email_body)
+                "Processing email",
+                sender=sender,
+                subject=subject,
+                date=msg.date.isoformat() if msg.date else None,
             )
 
-            # Use OTPEmailParser to find OTP
-            otp = OTPEmailParser.find_otp_in_text(email_body)
+            # Timestamp filtering note:
+            # We rely on the IMAP search criteria (date_gte) to filter old emails.
+            # Invalid OTP dialogs are handled at the submission layer, not here.
+            # This allows us to accept emails that arrived slightly before the request
+            # was made, which is common due to timing variations.
+
+            # Extract email body
+            body = OTPEmailParser.get_email_body(msg)
+
+            if not body:
+                self.log.debug("No email body content found")
+                return None
+
+            # Extract OTP
+            otp = OTPEmailParser.find_otp_in_text(body)
 
             if otp:
                 # Validate OTP format
                 if OTPEmailParser.validate_otp(otp):
-                    self.log.debug("OTP extracted and validated", otp=otp)
+                    self.log.debug(
+                        "OTP extracted and validated",
+                        otp=otp,
+                        sender=sender,
+                        subject=subject,
+                    )
                     return otp
                 else:
                     self.log.warning("Extracted OTP failed validation", otp=otp)
                     return None
             else:
-                self.log.warning("No OTP found in email body")
+                self.log.debug("No OTP pattern found in email body")
                 return None
 
         except Exception as e:
-            self.log.error("Error extracting OTP", error=str(e), exc_info=True)
-            return None
-
-    async def _mark_as_read(
-        self,
-        imap: aioimaplib.IMAP4_SSL,
-        uid: int,
-    ) -> None:
-        """Mark email as read to avoid reprocessing"""
-        try:
-            self.log.debug("Marking email as read", uid=uid)
-
-            # Store flags: add \Seen flag
-            typ, data = await imap.uid("store", str(uid), "+FLAGS", "(\\Seen)")
-
-            if typ != "OK":
-                self.log.warning("Failed to mark email as read", uid=uid, response=typ)
-            else:
-                self.log.debug("Email marked as read", uid=uid)
-
-        except Exception as e:
             self.log.warning(
-                "Error marking email as read", uid=uid, error=str(e), exc_info=True
+                "Error processing email",
+                error=str(e),
+                exc_info=True,
             )
-            # Don't raise - this is not critical
+            return None

@@ -295,13 +295,32 @@ class PageHelper:
     async def wait_and_fill(
         self, selector: str, value: str, timeout: int = 10000
     ) -> None:
-        """Wait for element and fill"""
+        """Wait for element and fill with proper event triggering"""
         try:
             self.log.debug("Waiting for element to fill", selector=selector)
             await self.page.wait_for_selector(
                 selector, state="visible", timeout=timeout
             )
+
+            # Clear the field first
+            await self.page.fill(selector, "", timeout=timeout)
+
+            # Fill with the value
             await self.page.fill(selector, value, timeout=timeout)
+
+            # Trigger input and change events to ensure form validation
+            await self.page.evaluate(
+                """(selector) => {
+                    const element = document.querySelector(selector);
+                    if (element) {
+                        element.dispatchEvent(new Event('input', { bubbles: true }));
+                        element.dispatchEvent(new Event('change', { bubbles: true }));
+                        element.dispatchEvent(new Event('blur', { bubbles: true }));
+                    }
+                }""",
+                selector
+            )
+
             self.log.debug("Element filled", selector=selector)
         except PlaywrightTimeoutError:
             self.log.error("Timeout waiting for element to fill", selector=selector)
@@ -323,12 +342,21 @@ class PageHelper:
             self.log.warning("Error waiting for navigation", error=str(e))
 
     async def get_element_text(self, selector: str) -> str | None:
-        """Get text content of element, None if not found"""
+        """Get text content of element, None if not found
+
+        For input fields, retrieves the value attribute instead of text content.
+        """
         try:
             element = await self.page.query_selector(selector)
             if element:
-                text = await element.text_content()
-                return text.strip() if text else None
+                # For input fields, get value attribute instead of text_content
+                tag_name = await element.evaluate("el => el.tagName.toLowerCase()")
+                if tag_name == "input" or tag_name == "textarea":
+                    value = await element.input_value()
+                    return value.strip() if value else None
+                else:
+                    text = await element.text_content()
+                    return text.strip() if text else None
             return None
         except Exception as e:
             self.log.debug(

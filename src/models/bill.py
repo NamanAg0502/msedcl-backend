@@ -2,20 +2,44 @@
 
 from datetime import datetime
 from decimal import Decimal
-from sqlalchemy import Column, String, DateTime, ForeignKey, Numeric, Text, Integer, Boolean
+from sqlalchemy import (
+    Column,
+    String,
+    DateTime,
+    ForeignKey,
+    Numeric,
+    Text,
+    Integer,
+    Boolean,
+)
 from sqlalchemy.dialects.postgresql import UUID
 import uuid
 
 from src.db.base import Base
+from src.core.config import settings
 
 
 class Bill(Base):
     """MSEDCL Bill model"""
 
     __tablename__ = "bills"
+    __table_args__ = (
+        {"schema": settings.DATABASE_SCHEMA}
+        if settings.DATABASE_SCHEMA != "public"
+        else None
+    )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    consumer_id = Column(UUID(as_uuid=True), ForeignKey("consumers.id"), nullable=False, index=True)
+    consumer_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey(
+            f"{settings.DATABASE_SCHEMA}.consumers.id"
+            if settings.DATABASE_SCHEMA != "public"
+            else "consumers.id"
+        ),
+        nullable=False,
+        index=True,
+    )
 
     # Bill information
     bill_number = Column(String(50), unique=True, nullable=False, index=True)
@@ -38,7 +62,9 @@ class Bill(Base):
     units_consumed = Column(Integer, nullable=True)
 
     # Additional info
-    status = Column(String(20), default="pending", nullable=False)  # pending, processed, failed, downloaded
+    status = Column(
+        String(20), default="pending", nullable=False
+    )  # pending, processed, failed, downloaded
 
     # PDF storage
     pdf_url = Column(String(500), nullable=True)  # Cloudflare R2 URL
@@ -49,7 +75,9 @@ class Bill(Base):
     notes = Column(Text, nullable=True)
 
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+    updated_at = Column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+    )
 
     def __repr__(self) -> str:
         return f"<Bill {self.bill_number}>"

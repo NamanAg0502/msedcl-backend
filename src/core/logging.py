@@ -10,10 +10,10 @@ from src.core.config import settings
 
 
 class JSONFormatter(logging.Formatter):
-    """JSON formatter for structured logging"""
+    """JSON formatter for structured logging with pretty-printing"""
 
     def format(self, record: logging.LogRecord) -> str:
-        """Format log record as JSON"""
+        """Format log record as pretty-printed JSON"""
         log_data = {
             "timestamp": datetime.utcnow().isoformat(),
             "level": record.levelname,
@@ -30,7 +30,8 @@ class JSONFormatter(logging.Formatter):
         if hasattr(record, "extra_data"):
             log_data.update(record.extra_data)
 
-        return json.dumps(log_data)
+        # Pretty-print JSON with indentation
+        return json.dumps(log_data, indent=2, ensure_ascii=False)
 
 
 def setup_logging() -> None:
