@@ -8,10 +8,10 @@ from uuid import UUID
 
 from src.worker.queue import JobQueue
 from src.worker.processor import JobProcessor
-from src.automation.browser import BrowserAutomation
-from src.services.storage import StorageClient
+from src.automation.browser import BrowserManager
 from src.core.config import Settings, get_settings
 from src.core.logging import setup_logging, get_logger
+from src.core.database import DatabaseManager
 
 logger = get_logger(__name__)
 
@@ -26,40 +26,42 @@ class Worker:
         self.current_job_id: Optional[str] = None
         self.queue: Optional[JobQueue] = None
         self.processor: Optional[JobProcessor] = None
-        self.browser: Optional[BrowserAutomation] = None
-        self.storage: Optional[StorageClient] = None
+        self.browser: Optional[BrowserManager] = None
+        self.db_manager: Optional[DatabaseManager] = None
         self.log = logger
 
     async def start(self) -> None:
         """
         Initialize worker:
-        1. Connect to database
-        2. Initialize browser manager
-        3. Initialize storage client
+        1. Connect to database (job queue)
+        2. Initialize database manager (for workflows)
+        3. Initialize browser manager
         4. Create processor
         5. Set running = True
         """
         try:
             self.log.info(f"Starting worker {self.worker_id}")
 
-            # 1. Connect to database
+            # 1. Connect to database (job queue)
             self.queue = JobQueue(
                 db_url=self.settings.DATABASE_URL,
                 worker_id=self.worker_id,
             )
             await self.queue.connect()
 
-            # 2. Initialize browser manager
-            self.browser = BrowserAutomation()
+            # 2. Initialize database manager (for workflows)
+            self.db_manager = DatabaseManager()
+            await self.db_manager.initialize(self.settings.DATABASE_URL)
 
-            # 3. Initialize storage client
-            self.storage = StorageClient()
+            # 3. Initialize browser manager
+            self.browser = BrowserManager(self.settings)
+            await self.browser.start()
 
             # 4. Create processor
             self.processor = JobProcessor(
                 queue=self.queue,
                 browser_manager=self.browser,
-                storage=self.storage,
+                db_manager=self.db_manager,
                 settings=self.settings,
             )
 
@@ -78,7 +80,8 @@ class Worker:
         1. Set running = False
         2. Wait for current job to complete (timeout 60s)
         3. Close browser
-        4. Disconnect database
+        4. Close database manager
+        5. Disconnect job queue
         """
         self.log.info(f"Stopping worker {self.worker_id}")
 
@@ -104,16 +107,23 @@ class Worker:
         # 3. Close browser
         if self.browser:
             try:
-                await self.browser.close()
+                await self.browser.stop()
             except Exception as e:
                 self.log.error(f"Error closing browser: {e}")
 
-        # 4. Disconnect database
+        # 4. Close database manager
+        if self.db_manager:
+            try:
+                await self.db_manager.close()
+            except Exception as e:
+                self.log.error(f"Error closing database manager: {e}")
+
+        # 5. Disconnect job queue
         if self.queue:
             try:
                 await self.queue.disconnect()
             except Exception as e:
-                self.log.error(f"Error disconnecting from database: {e}")
+                self.log.error(f"Error disconnecting from queue: {e}")
 
         self.log.info(f"Worker {self.worker_id} stopped")
 

@@ -5,11 +5,13 @@ from typing import Optional
 from uuid import UUID
 
 from src.worker.queue import JobQueue
-from src.automation.browser import BrowserAutomation
-from src.services.storage import StorageClient
+from src.automation.browser import BrowserManager
 from src.core.config import Settings
 from src.core.logging import get_logger
+from src.core.database import DatabaseManager
 from src.models.enums import JobType, ErrorType
+from src.workflows.registration import RegistrationWorkflow
+from src.workflows.sync import SyncWorkflow
 from src.utils.exceptions import (
     CAPTCHAException,
     LoginException,
@@ -27,13 +29,13 @@ class JobProcessor:
     def __init__(
         self,
         queue: JobQueue,
-        browser_manager: BrowserAutomation,
-        storage: StorageClient,
+        browser_manager: BrowserManager,
+        db_manager: DatabaseManager,
         settings: Settings,
     ):
         self.queue = queue
         self.browser = browser_manager
-        self.storage = storage
+        self.db_manager = db_manager
         self.settings = settings
         self.log = logger
 
@@ -104,16 +106,9 @@ class JobProcessor:
 
     async def process_registration(self, job: dict) -> None:
         """
-        Execute registration workflow:
-        1. Create browser context
-        2. Navigate to MSEDCL portal
-        3. Perform registration/login
-        4. Solve CAPTCHA
-        5. Handle OTP
-        6. Navigate to bill history
-        7. Download all historical bills
-        8. Upload to storage
-        9. Update consumer status to 'active'
+        Execute registration workflow using RegistrationWorkflow.
+        This handles the complete consumer registration process including
+        browser automation, CAPTCHA solving, OTP handling, and bill downloads.
         """
         job_id = job["id"]
         consumer_id = job["consumer_id"]
@@ -123,37 +118,38 @@ class JobProcessor:
             extra={"job_id": str(job_id), "consumer_id": str(consumer_id)},
         )
 
-        # TODO: Implement actual registration workflow
-        # For now, this is a stub that simulates the process
+        # Get database session
+        async with self.db_manager.get_session() as db:
+            # Create registration workflow
+            workflow = RegistrationWorkflow(
+                db=db,
+                browser_manager=self.browser,
+                settings=self.settings,
+            )
 
-        # Step 1: Create browser context
-        # await self.browser.start()
+            # Execute workflow - it handles everything from registration to bill download
+            result = await workflow.execute(consumer_number=str(consumer_id))
 
-        # Step 2-9: Registration steps (stubbed)
-        # This will be implemented later with actual browser automation
+            self.log.info(
+                f"Registration completed for consumer {consumer_id}: {result['bills_downloaded']} bills downloaded",
+                extra={
+                    "job_id": str(job_id),
+                    "consumer_id": str(consumer_id),
+                    "bills_downloaded": result["bills_downloaded"],
+                },
+            )
 
-        self.log.info(
-            f"Registration completed for consumer {consumer_id}",
-            extra={"job_id": str(job_id), "consumer_id": str(consumer_id)},
-        )
-
-        # Simulate progress updates
-        await self.queue.update_progress(
-            job_id=job_id,
-            bills_completed=["2024-01", "2024-02"],  # Example
-            bills_pending=[],  # Example
-        )
+            # Update job progress
+            await self.queue.update_progress(
+                job_id=job_id,
+                bills_completed=result.get("bill_dates", []),
+                bills_pending=[],
+            )
 
     async def process_sync(self, job: dict) -> None:
         """
-        Execute sync workflow:
-        1. Load or create session
-        2. Validate session
-        3. If expired, re-login
-        4. Navigate to bill history
-        5. Download latest bill
-        6. Upload to storage
-        7. Update consumer last_sync_at
+        Execute sync workflow using SyncWorkflow.
+        This handles session restoration, login if needed, and downloading the latest bill.
         """
         job_id = job["id"]
         consumer_id = job["consumer_id"]
@@ -163,23 +159,35 @@ class JobProcessor:
             extra={"job_id": str(job_id), "consumer_id": str(consumer_id)},
         )
 
-        # TODO: Implement actual sync workflow
-        # For now, this is a stub that simulates the process
+        # Get database session
+        async with self.db_manager.get_session() as db:
+            # Create sync workflow
+            workflow = SyncWorkflow(
+                db=db,
+                browser_manager=self.browser,
+                settings=self.settings,
+            )
 
-        # Step 1-7: Sync steps (stubbed)
-        # This will be implemented later with actual browser automation
+            # Execute workflow - it handles session restoration, login, and bill sync
+            result = await workflow.execute(consumer_id=consumer_id)
 
-        self.log.info(
-            f"Sync completed for consumer {consumer_id}",
-            extra={"job_id": str(job_id), "consumer_id": str(consumer_id)},
-        )
+            self.log.info(
+                f"Sync completed for consumer {consumer_id}: {result['bill_downloaded']}",
+                extra={
+                    "job_id": str(job_id),
+                    "consumer_id": str(consumer_id),
+                    "bill_downloaded": result.get("bill_downloaded", False),
+                    "bill_date": result.get("bill_date"),
+                },
+            )
 
-        # Simulate progress updates
-        await self.queue.update_progress(
-            job_id=job_id,
-            bills_completed=["2024-03"],  # Example
-            bills_pending=[],  # Example
-        )
+            # Update job progress
+            bill_dates = [result["bill_date"]] if result.get("bill_downloaded") else []
+            await self.queue.update_progress(
+                job_id=job_id,
+                bills_completed=bill_dates,
+                bills_pending=[],
+            )
 
     def classify_error(self, error: Exception) -> tuple[str, str, bool]:
         """
