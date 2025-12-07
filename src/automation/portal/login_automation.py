@@ -4,7 +4,7 @@ This module handles the login workflow automation including CAPTCHA solving and 
 """
 
 import time
-from typing import Tuple
+from typing import Optional, Tuple
 
 from playwright.async_api import Page
 
