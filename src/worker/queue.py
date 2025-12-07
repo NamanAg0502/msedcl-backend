@@ -33,6 +33,15 @@ class JobQueue:
     async def connect(self) -> None:
         """Initialize database connection"""
         try:
+            # Get settings to check for custom schema
+            from src.core.config import get_settings
+            settings = get_settings()
+
+            # Configure server settings with schema if specified
+            server_settings = {"application_name": f"worker-{self.worker_id}"}
+            if settings.DATABASE_SCHEMA and settings.DATABASE_SCHEMA != "public":
+                server_settings["search_path"] = f"{settings.DATABASE_SCHEMA}, public"
+
             self.engine = create_async_engine(
                 self.db_url,
                 echo=False,
@@ -40,7 +49,7 @@ class JobQueue:
                 pool_size=2,
                 max_overflow=5,
                 connect_args={
-                    "server_settings": {"application_name": f"worker-{self.worker_id}"}
+                    "server_settings": server_settings
                 },
             )
 
