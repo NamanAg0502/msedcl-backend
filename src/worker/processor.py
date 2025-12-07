@@ -120,11 +120,19 @@ class JobProcessor:
 
         # Get database session
         async with self.db_manager.get_session() as db:
+            # Initialize workflow dependencies
+            from src.automation.session_manager import SessionManager
+            from src.automation.otp import OTPFetcher
+
+            session_manager = SessionManager(db)
+            otp_fetcher = OTPFetcher(self.settings)
+
             # Create registration workflow
             workflow = RegistrationWorkflow(
                 db=db,
                 browser_manager=self.browser,
-                settings=self.settings,
+                session_manager=session_manager,
+                otp_fetcher=otp_fetcher,
             )
 
             # Execute workflow - it handles everything from registration to bill download
@@ -161,11 +169,22 @@ class JobProcessor:
 
         # Get database session
         async with self.db_manager.get_session() as db:
+            # Initialize workflow dependencies
+            from src.automation.session_manager import SessionManager
+            from src.automation.captcha import CaptchaSolver
+            from src.automation.otp import OTPFetcher
+
+            session_manager = SessionManager(db)
+            captcha_solver = CaptchaSolver()
+            otp_fetcher = OTPFetcher(self.settings)
+
             # Create sync workflow
             workflow = SyncWorkflow(
                 db=db,
                 browser_manager=self.browser,
-                settings=self.settings,
+                session_manager=session_manager,
+                captcha_solver=captcha_solver,
+                otp_fetcher=otp_fetcher,
             )
 
             # Execute workflow - it handles session restoration, login, and bill sync
@@ -207,43 +226,43 @@ class JobProcessor:
 
         # CAPTCHA errors
         if isinstance(error, CAPTCHAException) or "CAPTCHA" in error_class_name:
-            return (ErrorType.TRANSIENT.value, "CAPTCHA_FAILED", False)
+            return ("transient", "CAPTCHA_FAILED", False)
 
         # OTP errors (check for OTP in name or message)
         if "OTP" in error_class_name or "otp" in str(error).lower():
-            return (ErrorType.TRANSIENT.value, "OTP_FAILED", False)
+            return ("transient", "OTP_FAILED", False)
 
         # Session errors
         if "Session" in error_class_name or "session" in str(error).lower():
             if "expired" in str(error).lower():
-                return (ErrorType.SESSION.value, "SESSION_EXPIRED", False)
-            return (ErrorType.SESSION.value, "SESSION_ERROR", False)
+                return ("session", "SESSION_EXPIRED", False)
+            return ("session", "SESSION_ERROR", False)
 
         # Credential errors
         if isinstance(error, LoginException) or "Credential" in error_class_name:
             if "invalid" in str(error).lower() or "wrong" in str(error).lower():
-                return (ErrorType.CREDENTIAL.value, "INVALID_CREDENTIALS", True)
-            return (ErrorType.CREDENTIAL.value, "CREDENTIAL_ERROR", True)
+                return ("credential", "INVALID_CREDENTIALS", True)
+            return ("credential", "CREDENTIAL_ERROR", True)
 
         # Portal errors
         if "Portal" in error_class_name or "portal" in str(error).lower():
-            return (ErrorType.PORTAL.value, "PORTAL_ERROR", False)
+            return ("portal", "PORTAL_ERROR", False)
 
         # Timeout errors
         if isinstance(error, TimeoutError) or "Timeout" in error_class_name:
-            return (ErrorType.TRANSIENT.value, "TIMEOUT", False)
+            return ("transient", "TIMEOUT", False)
 
         # Storage errors
         if isinstance(error, StorageException):
-            return (ErrorType.SYSTEM.value, "STORAGE_ERROR", False)
+            return ("system", "STORAGE_ERROR", False)
 
         # Browser automation errors (usually transient)
         if isinstance(error, BrowserAutomationException):
-            return (ErrorType.TRANSIENT.value, "BROWSER_ERROR", False)
+            return ("transient", "BROWSER_ERROR", False)
 
         # Consumer not found (permanent)
         if isinstance(error, ConsumerNotFoundError):
-            return (ErrorType.SYSTEM.value, "CONSUMER_NOT_FOUND", True)
+            return ("system", "CONSUMER_NOT_FOUND", True)
 
         # Default: system error, not permanent
-        return (ErrorType.SYSTEM.value, "UNKNOWN", False)
+        return ("system", "UNKNOWN", False)
