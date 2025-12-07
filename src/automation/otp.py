@@ -331,12 +331,18 @@ class OTPFetcher:
             if after_timestamp and msg.date:
                 email_timestamp = msg.date.timestamp()
 
-                # Skip emails that are older than the cutoff timestamp
-                if email_timestamp < after_timestamp:
+                # Add 2-second buffer to account for timestamp precision differences
+                # (email timestamps are often rounded to seconds, while our cutoff has milliseconds)
+                buffer_seconds = 2
+                adjusted_cutoff = after_timestamp - buffer_seconds
+
+                # Skip emails that are older than the cutoff timestamp (with buffer)
+                if email_timestamp < adjusted_cutoff:
                     self.log.debug(
                         "Skipping old email",
                         email_timestamp=email_timestamp,
                         after_timestamp=after_timestamp,
+                        adjusted_cutoff=adjusted_cutoff,
                         difference_seconds=after_timestamp - email_timestamp,
                     )
                     return None
