@@ -327,11 +327,19 @@ class OTPFetcher:
                 date=msg.date.isoformat() if msg.date else None,
             )
 
-            # Timestamp filtering note:
-            # We rely on the IMAP search criteria (date_gte) to filter old emails.
-            # Invalid OTP dialogs are handled at the submission layer, not here.
-            # This allows us to accept emails that arrived slightly before the request
-            # was made, which is common due to timing variations.
+            # Apply timestamp filtering if specified
+            if after_timestamp and msg.date:
+                email_timestamp = msg.date.timestamp()
+
+                # Skip emails that are older than the cutoff timestamp
+                if email_timestamp < after_timestamp:
+                    self.log.debug(
+                        "Skipping old email",
+                        email_timestamp=email_timestamp,
+                        after_timestamp=after_timestamp,
+                        difference_seconds=after_timestamp - email_timestamp,
+                    )
+                    return None
 
             # Extract email body
             body = OTPEmailParser.get_email_body(msg)
