@@ -122,9 +122,12 @@ class JobProcessor:
         async with self.db_manager.get_session() as db:
             # Initialize workflow dependencies
             from src.automation.session_manager import SessionManager
+            from src.automation.captcha import CaptchaSolver
             from src.automation.otp import OTPFetcher
 
             session_manager = SessionManager(db)
+            captcha_solver = CaptchaSolver(self.settings)
+            await captcha_solver.initialize()  # Initialize OCR model
             otp_fetcher = OTPFetcher(self.settings)
 
             # Create registration workflow
@@ -132,6 +135,7 @@ class JobProcessor:
                 db=db,
                 browser_manager=self.browser,
                 session_manager=session_manager,
+                captcha_solver=captcha_solver,
                 otp_fetcher=otp_fetcher,
             )
 
@@ -176,6 +180,7 @@ class JobProcessor:
 
             session_manager = SessionManager(db)
             captcha_solver = CaptchaSolver(self.settings)
+            await captcha_solver.initialize()  # Initialize OCR model
             otp_fetcher = OTPFetcher(self.settings)
 
             # Create sync workflow

@@ -56,6 +56,7 @@ class RegistrationWorkflow(BaseWorkflow):
         db: AsyncSession,
         browser_manager: BrowserManager,
         session_manager: SessionManager,
+        captcha_solver: CaptchaSolver,
         otp_fetcher: OTPFetcher,
     ):
         """Initialize registration workflow.
@@ -64,12 +65,14 @@ class RegistrationWorkflow(BaseWorkflow):
             db: Database session
             browser_manager: Browser manager instance
             session_manager: Session manager instance
+            captcha_solver: CAPTCHA solver instance
             otp_fetcher: OTP fetcher instance
         """
         super().__init__()
         self.db = db
         self.browser_manager = browser_manager
         self.session_manager = session_manager
+        self.captcha_solver = captcha_solver
         self.otp_fetcher = otp_fetcher
 
         # Initialize repositories
@@ -79,7 +82,7 @@ class RegistrationWorkflow(BaseWorkflow):
 
         # Initialize automation classes
         self.registration_automation = RegistrationAutomation(otp_fetcher)
-        self.login_automation = LoginAutomation(CaptchaSolver(), otp_fetcher)
+        self.login_automation = LoginAutomation(captcha_solver, otp_fetcher)
         self.bill_navigation = BillNavigation()
         self.template_detector = TemplateDetector()
 
