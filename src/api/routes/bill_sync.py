@@ -47,6 +47,7 @@ class BillSyncResponse(BaseModel):
     status_code=status.HTTP_200_OK,
     summary="Sync bills for a consumer",
     description="Performs end-to-end login and bill download for a consumer",
+    deprecated=True,
 )
 async def sync_bills(
     request: BillSyncRequest,
@@ -54,6 +55,9 @@ async def sync_bills(
 ) -> BillSyncResponse:
     """
     Sync bills for a consumer by logging in and downloading bills.
+
+    ⚠️ DEPRECATED: This endpoint executes sync synchronously and will be removed.
+    Use POST /jobs/sync instead to create a sync job.
 
     This endpoint:
     1. Retrieves consumer details from the database
@@ -76,7 +80,7 @@ async def sync_bills(
         consumer_id=request.consumer_id,
         mobile_number=request.mobile_number,
     )
-    log.info("Bill sync request received")
+    log.warning("DEPRECATED: /bill-sync/sync endpoint called. Use /jobs/sync instead.")
 
     try:
         result = await service.sync_bills_for_consumer(

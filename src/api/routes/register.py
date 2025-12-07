@@ -19,12 +19,15 @@ logger = get_logger(__name__)
 router = APIRouter(prefix="/register", tags=["Register"])
 
 
-@router.post("", response_model=RegisterResponse)
+@router.post("", response_model=RegisterResponse, deprecated=True)
 async def register(
     request: RegisterRequest,
     register_service: RegisterService = Depends(get_register_service),
 ) -> RegisterResponse:
     """Register endpoint for MSEDCL portal.
+
+    ⚠️ DEPRECATED: This endpoint executes registration synchronously and will be removed.
+    Use POST /jobs/registration instead to create a registration job.
 
     Executes complete registration workflow:
     1. Validates consumer doesn't already exist
@@ -48,7 +51,10 @@ async def register(
     Raises:
         HTTPException: For various error conditions
     """
-    logger.info(f"Register API called for consumer_number: {request.consumer_number}")
+    logger.warning(
+        f"DEPRECATED: /register endpoint called for consumer_number: {request.consumer_number}. "
+        f"Use /jobs/registration instead."
+    )
 
     try:
         result = await register_service.register(
