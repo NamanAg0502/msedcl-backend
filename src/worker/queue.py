@@ -214,7 +214,7 @@ class JobQueue:
                 failure_log_stmt = insert(failure_logs).values(
                     job_id=job_id,
                     consumer_id=job.consumer_id,
-                    error_type=ErrorType(error_type),
+                    error_type=error_type,  # Use string directly, not ErrorType enum
                     error_code=error_code,
                     error_message=error_message,
                     stack_trace=stack_trace,

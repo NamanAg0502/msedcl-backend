@@ -161,62 +161,62 @@ class SyncWorkflow(BaseWorkflow):
                 self.log.info("Step 4: Checking for latest bill")
                 bills = await self.bill_navigation.extract_bill_list(page)
 
-            if not bills:
-                self.log.warning("No bills found")
-                await self._update_last_sync(consumer_id)
-                return {
-                    "success": True,
-                    "consumer_id": str(consumer_id),
-                    "message": "No bills available",
-                    "bill_downloaded": False,
-                    "skipped": False,
-                }
+                if not bills:
+                    self.log.warning("No bills found")
+                    await self._update_last_sync(consumer_id)
+                    return {
+                        "success": True,
+                        "consumer_id": str(consumer_id),
+                        "message": "No bills available",
+                        "bill_downloaded": False,
+                        "skipped": False,
+                    }
 
-            # Get ONLY the latest bill (first row)
-            latest_bill = bills[0]
-            bill_date = parse_bill_date(latest_bill["bill_month"])
+                # Get ONLY the latest bill (first row)
+                latest_bill = bills[0]
+                bill_date = parse_bill_date(latest_bill["bill_month"])
 
-            # Check if it's actually new
-            if consumer.last_bill_date and bill_date <= consumer.last_bill_date:
-                self.log.info(
-                    "No new bill available",
-                    last_bill_date=str(consumer.last_bill_date),
-                    latest_bill_date=str(bill_date),
+                # Check if it's actually new
+                if consumer.last_bill_date and bill_date <= consumer.last_bill_date:
+                    self.log.info(
+                        "No new bill available",
+                        last_bill_date=str(consumer.last_bill_date),
+                        latest_bill_date=str(bill_date),
+                    )
+                    await self._update_last_sync(consumer_id)
+                    return {
+                        "success": True,
+                        "consumer_id": str(consumer_id),
+                        "message": "No new bill available",
+                        "bill_downloaded": False,
+                        "skipped": False,
+                    }
+
+                # Check if already downloaded
+                if await self.bill_repo.exists(consumer_id, bill_date):
+                    self.log.info(
+                        "Bill already exists in database",
+                        bill_date=str(bill_date),
+                    )
+                    await self._update_last_sync(consumer_id)
+                    return {
+                        "success": True,
+                        "consumer_id": str(consumer_id),
+                        "message": "Bill already downloaded",
+                        "bill_downloaded": False,
+                        "skipped": False,
+                    }
+
+                # STEP 5: Download latest bill
+                self.log.info("Step 5: Downloading latest bill", bill_month=latest_bill["bill_month"])
+                page_helper = PageHelper(page, self.log)
+
+                filepath = await self._download_single_bill(
+                    page_helper=page_helper,
+                    bill=latest_bill,
+                    consumer_number=consumer.msedcl_consumer_id,
                 )
-                await self._update_last_sync(consumer_id)
-                return {
-                    "success": True,
-                    "consumer_id": str(consumer_id),
-                    "message": "No new bill available",
-                    "bill_downloaded": False,
-                    "skipped": False,
-                }
-
-            # Check if already downloaded
-            if await self.bill_repo.exists(consumer_id, bill_date):
-                self.log.info(
-                    "Bill already exists in database",
-                    bill_date=str(bill_date),
-                )
-                await self._update_last_sync(consumer_id)
-                return {
-                    "success": True,
-                    "consumer_id": str(consumer_id),
-                    "message": "Bill already downloaded",
-                    "bill_downloaded": False,
-                    "skipped": False,
-                }
-
-            # STEP 5: Download latest bill
-            self.log.info("Step 5: Downloading latest bill", bill_month=latest_bill["bill_month"])
-            page_helper = PageHelper(page, self.log)
-
-            filepath = await self._download_single_bill(
-                page_helper=page_helper,
-                bill=latest_bill,
-                consumer_number=consumer.msedcl_consumer_id,
-            )
-            downloaded_files.append(filepath)
+                downloaded_files.append(filepath)
 
             # STEP 6: Upload to storage and create DB record
             self.log.info("Step 6: Uploading bill to storage")
