@@ -86,3 +86,6 @@ Thumbs.db
 
 # Alembic
 versions/__pycache__/
+
+# Claude Code settings
+.claude/
