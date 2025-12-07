@@ -86,3 +86,4 @@ Thumbs.db
 
 # Alembic
 versions/__pycache__/
+uploads

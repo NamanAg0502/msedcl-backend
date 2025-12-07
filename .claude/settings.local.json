@@ -26,7 +26,11 @@
       "Bash(.venv/bin/alembic:*)",
       "Bash(pkill:*)",
       "Bash(wait)",
-      "Bash(curl:*)"
+      "Bash(curl:*)",
+      "Bash(git checkout:*)",
+      "Bash(.venv/bin/pytest tests/ -v --tb=short)",
+      "Bash(git add:*)",
+      "Bash(git commit:*)"
     ],
     "deny": [],
     "ask": []
