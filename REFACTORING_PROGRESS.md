@@ -435,5 +435,49 @@ For questions about this refactoring:
 
 ---
 
-**Status:** ✅ Foundation Complete - Ready for Phase 4 (Workflows)
-**Next Action:** Begin Phase 4 or review/merge Phases 0-3
+### **Phase 5: Services Refactored to Use Repository Layer**
+**Status:** Complete
+**Commit:** `c79903e`
+
+Refactored all service classes to delegate database operations to repositories.
+
+**Files Refactored:**
+- `src/services/consumer.py` (374 → 370 lines)
+- `src/services/bill.py` (370 → 336 lines)
+- `src/services/job.py` (783 → 741 lines)
+
+---
+
+### **Phase 6: Unified Jobs API**
+**Status:** Complete
+**Commit:** `f0f1b91`
+
+Created job-based API replacing synchronous workflow execution.
+
+**File Created:**
+- `src/api/routes/jobs.py` (476 lines)
+
+**Endpoints:** POST /jobs/registration, POST /jobs/sync, POST /jobs/sync/bulk, GET /jobs/{job_id}
+
+---
+
+### **Phase 7: Cleanup - Remove Deprecated Code**
+**Status:** Complete
+**Commit:** `5f2cf05`
+
+Removed 11 deprecated files (~3,305 lines, ~79KB).
+
+**Services Removed (7):** bill_download, bill_validation, bill_sync, error_recovery, login, register, session_restoration
+**Routes Removed (4):** bill_download, bill_sync, login, register
+
+---
+
+**Status:** ✅ ALL PHASES COMPLETE (0-7)
+**Total Changes:**
+- 16 new modules created
+- 11 deprecated modules removed
+- Net result: Clean modular architecture
+- Code reduction: 3,305 lines removed
+- Test baseline: 46/46 passing (0 regressions)
+
+**Next Action:** Merge to main
