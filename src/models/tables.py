@@ -239,7 +239,7 @@ jobs = Table(
     ),
     Column(
         "type",
-        ENUM(JobType, name="job_type_enum", create_type=False),
+        ENUM('registration', 'sync', name="job_type_enum", create_type=False),
         nullable=False,
         comment="Type of job (registration or sync)",
     ),
@@ -253,7 +253,7 @@ jobs = Table(
     ),
     Column(
         "status",
-        ENUM(JobStatus, name="job_status_enum", create_type=False),
+        ENUM('pending', 'processing', 'waiting_retry', 'completed', 'failed', 'failed_permanent', name="job_status_enum", create_type=False),
         nullable=False,
         server_default=text("'pending'"),
         index=True,

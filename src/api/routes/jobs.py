@@ -165,7 +165,7 @@ async def create_registration_job(
         # Create REGISTRATION job
         job = await job_repo.create_job(
             {
-                "type": JobTypeEnum.REGISTRATION,
+                "type": JobTypeEnum.REGISTRATION.value,
                 "consumer_id": consumer.id,
                 "status": "pending",
                 "priority": 1,
@@ -252,7 +252,7 @@ async def create_sync_job(
         # Create SYNC job
         job = await job_repo.create_job(
             {
-                "type": JobTypeEnum.SYNC,
+                "type": JobTypeEnum.SYNC.value,
                 "consumer_id": consumer.id,
                 "status": "pending",
                 "priority": 1,

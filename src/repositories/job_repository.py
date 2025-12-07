@@ -51,7 +51,7 @@ class JobRepository:
 
             # Set defaults
             if "status" not in job_data:
-                job_data["status"] = JobStatus.PENDING
+                job_data["status"] = JobStatus.PENDING.value
 
             stmt = insert(jobs).values(**job_data).returning(jobs)
             result = await self.db.execute(stmt)
@@ -226,9 +226,9 @@ class JobRepository:
             # Prepare job values
             job_values = [
                 {
-                    "type": JobType.SYNC,
+                    "type": JobType.SYNC.value,
                     "consumer_id": cid,
-                    "status": JobStatus.PENDING,
+                    "status": JobStatus.PENDING.value,
                     "priority": 0,
                     "created_at": datetime.utcnow(),
                 }
