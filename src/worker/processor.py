@@ -229,8 +229,8 @@ class JobProcessor:
         """
         error_class_name = error.__class__.__name__
 
-        # CAPTCHA errors
-        if isinstance(error, CAPTCHAException) or "CAPTCHA" in error_class_name:
+        # CAPTCHA errors (check message first to catch LoginException with CAPTCHA message)
+        if isinstance(error, CAPTCHAException) or "CAPTCHA" in error_class_name or "captcha" in str(error).lower():
             return ("transient", "CAPTCHA_FAILED", False)
 
         # OTP errors (check for OTP in name or message)
@@ -243,7 +243,7 @@ class JobProcessor:
                 return ("session", "SESSION_EXPIRED", False)
             return ("session", "SESSION_ERROR", False)
 
-        # Credential errors
+        # Credential errors (only if not already caught by CAPTCHA/OTP checks above)
         if isinstance(error, LoginException) or "Credential" in error_class_name:
             if "invalid" in str(error).lower() or "wrong" in str(error).lower():
                 return ("credential", "INVALID_CREDENTIALS", True)
