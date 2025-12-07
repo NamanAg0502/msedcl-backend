@@ -140,40 +140,40 @@ class RegistrationWorkflow(BaseWorkflow):
 
             # STEP 2: Create browser context (used for ALL subsequent steps)
             self.log.info("Step 2: Creating browser context")
-            context = await self.browser_manager.new_context()
-            page = await context.new_page()
+            async with self.browser_manager.new_context() as context:
+                page = await context.new_page()
 
-            # STEP 3: Portal registration
-            self.log.info("Step 3: Registering on portal")
-            await self.registration_automation.navigate_to_portal(page)
-            await self.registration_automation.fill_and_submit_form(
-                page=page,
-                consumer_number=consumer_number,
-                mobile_number=mobile,
-                email=email,
-                login_name=login_name,
-                password=password,
-            )
+                # STEP 3: Portal registration
+                self.log.info("Step 3: Registering on portal")
+                await self.registration_automation.navigate_to_portal(page)
+                await self.registration_automation.fill_and_submit_form(
+                    page=page,
+                    consumer_number=consumer_number,
+                    mobile_number=mobile,
+                    email=email,
+                    login_name=login_name,
+                    password=password,
+                )
 
-            await self.consumer_repo.update(consumer_id, {"status": ConsumerStatus.REGISTERED})
-            self.log.info("Portal registration complete")
+                await self.consumer_repo.update(consumer_id, {"status": ConsumerStatus.REGISTERED})
+                self.log.info("Portal registration complete")
 
-            # STEP 4: Login (SAME PAGE, SAME SESSION!)
-            self.log.info("Step 4: Logging in to portal")
-            await self._execute_login_with_retries(page, login_name, password)
+                # STEP 4: Login (SAME PAGE, SAME SESSION!)
+                self.log.info("Step 4: Logging in to portal")
+                await self._execute_login_with_retries(page, login_name, password)
 
-            # Save session for future use
-            await self.session_manager.save_session(consumer_id, context)
-            await self.consumer_repo.update(consumer_id, {"status": ConsumerStatus.ACTIVE})
-            self.log.info("Login complete, session saved")
+                # Save session for future use
+                await self.session_manager.save_session(consumer_id, context)
+                await self.consumer_repo.update(consumer_id, {"status": ConsumerStatus.ACTIVE})
+                self.log.info("Login complete, session saved")
 
-            # STEP 5: Download ALL bills
-            self.log.info("Step 5: Downloading bills")
-            downloaded_files = await self._download_all_bills(
-                page=page,
-                consumer_number=consumer_number,
-            )
-            self.log.info(f"Downloaded {len(downloaded_files)} bills")
+                # STEP 5: Download ALL bills
+                self.log.info("Step 5: Downloading bills")
+                downloaded_files = await self._download_all_bills(
+                    page=page,
+                    consumer_number=consumer_number,
+                )
+                self.log.info(f"Downloaded {len(downloaded_files)} bills")
 
             # STEP 6: Upload to storage and create DB records
             self.log.info("Step 6: Uploading bills to storage")
