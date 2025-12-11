@@ -8,7 +8,8 @@ from typing import List, Optional
 from uuid import UUID
 
 import structlog
-from sqlalchemy import and_, or_, select, update
+from sqlalchemy import and_, or_, select, update, text, cast
+from sqlalchemy.dialects.postgresql import ENUM as PG_ENUM
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models.consumer import Consumer
@@ -140,8 +141,20 @@ class ConsumerRepository:
             Exception: If creation fails
         """
         try:
+            # If status is provided as a string, ensure it's lowercase
+            # The database column is ENUM type, so we need to cast it
+            if "status" in consumer_data:
+                if isinstance(consumer_data["status"], str):
+                    consumer_data["status"] = consumer_data["status"].lower()
+                elif hasattr(consumer_data["status"], "value"):
+                    # Convert enum instance to lowercase string value
+                    consumer_data["status"] = consumer_data["status"].value.lower()
+            
             consumer = Consumer(**consumer_data)
             self.db.add(consumer)
+            
+            # Before commit, ensure status is cast to enum type if it's a string
+            # SQLAlchemy ORM should handle this, but if not, we'll need to use raw SQL
             await self.db.commit()
             await self.db.refresh(consumer)
 

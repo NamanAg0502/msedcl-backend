@@ -39,7 +39,9 @@ except ImportError:
 # ============================================================================
 
 
-def add_padding(image: np.ndarray, padding: int = 15, color: int = 255, left_extra: int = 30) -> np.ndarray:
+def add_padding(
+    image: np.ndarray, padding: int = 15, color: int = 255, left_extra: int = 30
+) -> np.ndarray:
     """
     Add padding around image to prevent edge character clipping during OCR detection.
 
@@ -65,18 +67,26 @@ def add_padding(image: np.ndarray, padding: int = 15, color: int = 255, left_ext
         # Grayscale
         padded = np.full(
             (image.shape[0] + 2 * padding, image.shape[1] + padding + left_padding),
-            color, dtype=np.uint8
+            color,
+            dtype=np.uint8,
         )
         padded[padding:-padding, left_padding:-padding] = image
     else:
         # RGB/BGR
         padded = np.full(
-            (image.shape[0] + 2 * padding, image.shape[1] + padding + left_padding, image.shape[2]),
-            color, dtype=np.uint8
+            (
+                image.shape[0] + 2 * padding,
+                image.shape[1] + padding + left_padding,
+                image.shape[2],
+            ),
+            color,
+            dtype=np.uint8,
         )
         padded[padding:-padding, left_padding:-padding] = image
 
-    logger.debug(f"Added asymmetric padding (left={left_padding}px, other={padding}px): {image.shape} -> {padded.shape}")
+    logger.debug(
+        f"Added asymmetric padding (left={left_padding}px, other={padding}px): {image.shape} -> {padded.shape}"
+    )
     return padded
 
 
@@ -89,24 +99,30 @@ def decode_image(image_bytes: bytes) -> np.ndarray:
         image = Image.open(io.BytesIO(image_bytes))
 
         # Check if image has transparency (alpha channel)
-        if image.mode in ('RGBA', 'LA', 'P'):
-            logger.debug(f"Image has transparency (mode: {image.mode}), adding white background")
+        if image.mode in ("RGBA", "LA", "P"):
+            logger.debug(
+                f"Image has transparency (mode: {image.mode}), adding white background"
+            )
 
             # Create white background
-            if image.mode == 'P':
+            if image.mode == "P":
                 # Convert palette images to RGBA first
-                image = image.convert('RGBA')
+                image = image.convert("RGBA")
 
             # Create white background with same size
-            background = Image.new('RGB', image.size, (255, 255, 255))
+            background = Image.new("RGB", image.size, (255, 255, 255))
 
             # Paste image onto white background using alpha channel as mask
-            if image.mode == 'RGBA':
-                background.paste(image, mask=image.split()[3])  # Use alpha channel as mask
-            elif image.mode == 'LA':
-                background.paste(image.convert('RGB'), mask=image.split()[1])  # Use alpha channel
+            if image.mode == "RGBA":
+                background.paste(
+                    image, mask=image.split()[3]
+                )  # Use alpha channel as mask
+            elif image.mode == "LA":
+                background.paste(
+                    image.convert("RGB"), mask=image.split()[1]
+                )  # Use alpha channel
             else:
-                background.paste(image.convert('RGB'))
+                background.paste(image.convert("RGB"))
 
             image = background
         else:
@@ -148,7 +164,9 @@ def intelligent_upscale(image: np.ndarray, target_height: int = 300) -> np.ndarr
 
         # Skip if already at or above target height
         if original_height >= target_height:
-            logger.debug(f"Image already at target height: {original_height}px >= {target_height}px")
+            logger.debug(
+                f"Image already at target height: {original_height}px >= {target_height}px"
+            )
             return image
 
         # Calculate scale factor
@@ -225,7 +243,9 @@ def apply_threshold(
     if method == "otsu":
         # Otsu's automatic thresholding (POC-proven strategy)
         # THRESH_BINARY: pixels > threshold → white, others → black
-        _, binary = cv2.threshold(image, 0, max_value, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        _, binary = cv2.threshold(
+            image, 0, max_value, cv2.THRESH_BINARY + cv2.THRESH_OTSU
+        )
         logger.debug(f"Applied Otsu's automatic thresholding")
 
     elif method == "adaptive":
@@ -254,12 +274,16 @@ def apply_threshold(
 
     else:
         logger.warning(f"Unknown threshold method '{method}', using Otsu")
-        _, binary = cv2.threshold(image, 0, max_value, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        _, binary = cv2.threshold(
+            image, 0, max_value, cv2.THRESH_BINARY + cv2.THRESH_OTSU
+        )
 
     return binary
 
 
-def auto_invert_if_needed(image: np.ndarray, dark_threshold: float = 0.7) -> tuple[np.ndarray, bool]:
+def auto_invert_if_needed(
+    image: np.ndarray, dark_threshold: float = 0.7
+) -> tuple[np.ndarray, bool]:
     """
     Auto-detect if image needs inversion based on dark pixel ratio.
 
@@ -284,7 +308,9 @@ def auto_invert_if_needed(image: np.ndarray, dark_threshold: float = 0.7) -> tup
         )
         return inverted, True
     else:
-        logger.debug(f"No inversion needed (dark_ratio: {dark_ratio:.2%} <= {dark_threshold:.0%})")
+        logger.debug(
+            f"No inversion needed (dark_ratio: {dark_ratio:.2%} <= {dark_threshold:.0%})"
+        )
         return image, False
 
 
@@ -340,7 +366,9 @@ def apply_edge_safe_morphology(
 
     # Skip if image is too small
     if width <= (edge_width * 2):
-        logger.debug(f"Image too small ({width}px) for edge protection, skipping morphology")
+        logger.debug(
+            f"Image too small ({width}px) for edge protection, skipping morphology"
+        )
         return image
 
     # Create mask for middle region
@@ -349,7 +377,9 @@ def apply_edge_safe_morphology(
     middle_mask[:, -edge_width:] = 0  # Right edge: no morphological ops
 
     # Apply opening ONLY to middle region (remove thin connections between characters)
-    kernel_open = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kernel_size, kernel_size))
+    kernel_open = cv2.getStructuringElement(
+        cv2.MORPH_ELLIPSE, (kernel_size, kernel_size)
+    )
     binary_middle = cv2.morphologyEx(image, cv2.MORPH_OPEN, kernel_open, iterations=1)
     image = np.where(middle_mask == 1, binary_middle, image)
 
@@ -362,16 +392,6 @@ def apply_edge_safe_morphology(
         f"Applied edge-safe morphological operations (protected: {edge_width}px on each side)"
     )
     return image
-
-
-def remove_noise(image: np.ndarray, kernel_size: int = 2) -> np.ndarray:
-    """Remove small noise using morphological opening (DEPRECATED: Use apply_edge_safe_morphology)"""
-    if not HAS_OPENCV:
-        return image
-
-    kernel = np.ones((kernel_size, kernel_size), np.uint8)
-    denoised = cv2.morphologyEx(image, cv2.MORPH_OPEN, kernel)
-    return denoised
 
 
 def encode_image(image: np.ndarray, add_padding: bool = False) -> bytes:
@@ -398,16 +418,22 @@ def encode_image(image: np.ndarray, add_padding: bool = False) -> bytes:
 
             # Add padding on all sides (50% of original dimensions)
             padding_horizontal = original_width // 2  # Left padding
-            padding_vertical = original_height // 4   # Top and bottom padding
+            padding_vertical = original_height // 4  # Top and bottom padding
 
-            new_width = original_width + padding_horizontal + (original_width // 4)  # Left + right padding
-            new_height = original_height + (2 * padding_vertical)  # Top + bottom padding
+            new_width = (
+                original_width + padding_horizontal + (original_width // 4)
+            )  # Left + right padding
+            new_height = original_height + (
+                2 * padding_vertical
+            )  # Top + bottom padding
 
             # Adaptive padding color: detect background (most common pixel value)
             if len(image.shape) == 2:
                 # Grayscale image - check if binary (only 0 and 255)
                 unique_values = np.unique(image)
-                if len(unique_values) <= 2 and (0 in unique_values or 255 in unique_values):
+                if len(unique_values) <= 2 and (
+                    0 in unique_values or 255 in unique_values
+                ):
                     # Binary image - use most common value as background
                     values, counts = np.unique(image, return_counts=True)
                     background_color = int(values[np.argmax(counts)])
@@ -415,10 +441,14 @@ def encode_image(image: np.ndarray, add_padding: bool = False) -> bytes:
                     # Grayscale with multiple values - use white
                     background_color = 255
 
-                padded_image = Image.new("L", (new_width, new_height), color=background_color)
+                padded_image = Image.new(
+                    "L", (new_width, new_height), color=background_color
+                )
             else:
                 # RGB - use white background
-                padded_image = Image.new("RGB", (new_width, new_height), color=(255, 255, 255))
+                padded_image = Image.new(
+                    "RGB", (new_width, new_height), color=(255, 255, 255)
+                )
 
             # Paste original image centered with padding
             padded_image.paste(pil_image, (padding_horizontal, padding_vertical))
@@ -501,7 +531,9 @@ class CaptchaSolver:
             )
             raise CAPTCHAException(f"Failed to initialize PaddleOCR: {str(e)}")
 
-    async def solve(self, image_bytes: bytes, use_multi_strategy: bool = True) -> tuple[str, float]:
+    async def solve(
+        self, image_bytes: bytes, use_multi_strategy: bool = True
+    ) -> tuple[str, float]:
         """
         Solve CAPTCHA image with optimized preprocessing and multi-strategy fallback.
 
@@ -527,14 +559,20 @@ class CaptchaSolver:
             # Step 1: Generate session ID and save original image
             self.current_session_id = self.storage.get_session_id()
             self.storage.save_original(image_bytes, self.current_session_id)
-            self.log.debug("Saved original CAPTCHA image", session_id=self.current_session_id)
+            self.log.debug(
+                "Saved original CAPTCHA image", session_id=self.current_session_id
+            )
 
             if not self.ocr:
                 raise CAPTCHAException("OCR not initialized. Call initialize() first.")
 
             # Strategy order: optimized first (best), then fallbacks
             # "optimized" = padding + upscale + grayscale (tested 99.9% confidence)
-            strategies = ["optimized", "grayscale", "otsu", "bilateral", "clahe"] if use_multi_strategy else ["optimized"]
+            strategies = (
+                ["optimized", "grayscale", "otsu", "bilateral", "clahe"]
+                if use_multi_strategy
+                else ["optimized"]
+            )
             best_result = None
             best_confidence = 0.0
 
@@ -545,7 +583,9 @@ class CaptchaSolver:
                     )
 
                     # Preprocess with current strategy
-                    preprocessed = self.preprocess(image_bytes, strategy=strategy, save_debug=(strategy_idx == 1))
+                    preprocessed = self.preprocess(
+                        image_bytes, strategy=strategy, save_debug=(strategy_idx == 1)
+                    )
 
                     # Convert to RGB for PaddleOCR (needs color images)
                     if len(preprocessed.shape) == 2:
@@ -561,6 +601,7 @@ class CaptchaSolver:
                     loop = None
                     try:
                         import asyncio
+
                         loop = asyncio.get_event_loop()
                     except RuntimeError:
                         pass
@@ -568,14 +609,20 @@ class CaptchaSolver:
                     def _run_ocr():
                         return self.ocr.ocr(ocr_image)
 
-                    ocr_result = await loop.run_in_executor(self.executor, _run_ocr) if loop else _run_ocr()
+                    ocr_result = (
+                        await loop.run_in_executor(self.executor, _run_ocr)
+                        if loop
+                        else _run_ocr()
+                    )
 
                     # Log OCR result structure for debugging
                     self.log.debug(
                         f"OCR result structure",
                         result_type=type(ocr_result).__name__,
                         result_length=len(ocr_result) if ocr_result else 0,
-                        first_item_type=type(ocr_result[0]).__name__ if ocr_result and len(ocr_result) > 0 else None,
+                        first_item_type=type(ocr_result[0]).__name__
+                        if ocr_result and len(ocr_result) > 0
+                        else None,
                     )
 
                     # Extract text and confidence
@@ -585,41 +632,69 @@ class CaptchaSolver:
                     if ocr_result and len(ocr_result) > 0:
                         for idx, page_result in enumerate(ocr_result):
                             # Log all attributes and check for OCR-related properties
-                            dir_attrs = [attr for attr in dir(page_result) if not attr.startswith('_')]
+                            dir_attrs = [
+                                attr
+                                for attr in dir(page_result)
+                                if not attr.startswith("_")
+                            ]
                             self.log.debug(
                                 f"OCR result properties",
-                                public_attrs=dir_attrs[:20] if dir_attrs else [],  # First 20 public attributes
+                                public_attrs=dir_attrs[:20]
+                                if dir_attrs
+                                else [],  # First 20 public attributes
                                 type=type(page_result).__name__,
                             )
 
                             # Check if it's dict-like
                             if isinstance(page_result, dict):
-                                self.log.debug(f"OCR result is dict with keys", keys=list(page_result.keys()))
-                            elif hasattr(page_result, 'keys'):
-                                self.log.debug(f"OCR result has keys() method", keys=list(page_result.keys())[:10])
+                                self.log.debug(
+                                    f"OCR result is dict with keys",
+                                    keys=list(page_result.keys()),
+                                )
+                            elif hasattr(page_result, "keys"):
+                                self.log.debug(
+                                    f"OCR result has keys() method",
+                                    keys=list(page_result.keys())[:10],
+                                )
 
                             # Handle PaddleOCR v5 OCRResult object (dict-like)
-                            if hasattr(page_result, 'get') and 'rec_texts' in page_result:
+                            if (
+                                hasattr(page_result, "get")
+                                and "rec_texts" in page_result
+                            ):
                                 # PaddleOCR v5 OCRResult with rec_texts (list) and rec_scores (list)
-                                rec_texts = page_result.get('rec_texts', [])
-                                rec_scores = page_result.get('rec_scores', [])
+                                rec_texts = page_result.get("rec_texts", [])
+                                rec_scores = page_result.get("rec_scores", [])
 
                                 if rec_texts:
                                     for text, score in zip(rec_texts, rec_scores):
-                                        raw_text += str(text) if text else ''
+                                        raw_text += str(text) if text else ""
                                         if score:
                                             confidences.append(float(score))
                             elif page_result and isinstance(page_result, dict):
                                 # Legacy dict format
-                                text = page_result.get('rec_text', '')
-                                confidence = page_result.get('rec_score', 0.0)
+                                text = page_result.get("rec_text", "")
+                                confidence = page_result.get("rec_score", 0.0)
                                 raw_text += text
                                 if confidence:
                                     confidences.append(confidence)
-                            elif page_result and isinstance(page_result, (list, tuple)) and len(page_result) > 1:
+                            elif (
+                                page_result
+                                and isinstance(page_result, (list, tuple))
+                                and len(page_result) > 1
+                            ):
                                 # Legacy list/tuple format
-                                text = page_result[1][0] if isinstance(page_result[1], (list, tuple)) else page_result[1]
-                                confidence = page_result[1][1] if isinstance(page_result[1], (list, tuple)) and len(page_result[1]) > 1 else 0.0
+                                text = (
+                                    page_result[1][0]
+                                    if isinstance(page_result[1], (list, tuple))
+                                    else page_result[1]
+                                )
+                                confidence = (
+                                    page_result[1][1]
+                                    if isinstance(page_result[1], (list, tuple))
+                                    and len(page_result[1]) > 1
+                                    else 0.0
+                                )
                                 raw_text += text
                                 confidences.append(confidence)
 
@@ -633,7 +708,9 @@ class CaptchaSolver:
 
                     # Post-process
                     cleaned_text = self.postprocess(raw_text)
-                    avg_confidence = sum(confidences) / len(confidences) if confidences else 0.0
+                    avg_confidence = (
+                        sum(confidences) / len(confidences) if confidences else 0.0
+                    )
 
                     self.log.info(
                         f"Strategy '{strategy}' result",
@@ -679,9 +756,13 @@ class CaptchaSolver:
 
             # Save preprocessed image for debugging (from first strategy)
             try:
-                preprocessed = self.preprocess(image_bytes, strategy="otsu", save_debug=False)
+                preprocessed = self.preprocess(
+                    image_bytes, strategy="otsu", save_debug=False
+                )
                 preprocessed_bytes = encode_image(preprocessed, add_padding=True)
-                self.storage.save_preprocessed(preprocessed_bytes, self.current_session_id)
+                self.storage.save_preprocessed(
+                    preprocessed_bytes, self.current_session_id
+                )
             except Exception as e:
                 self.log.warning("Failed to save preprocessed image", error=str(e))
 
@@ -717,7 +798,9 @@ class CaptchaSolver:
             self.log.error("Error solving CAPTCHA", error=str(e), exc_info=True)
             raise CAPTCHAException(f"Failed to solve CAPTCHA: {str(e)}")
 
-    def preprocess(self, image_bytes: bytes, strategy: str = "optimized", save_debug: bool = True) -> np.ndarray:
+    def preprocess(
+        self, image_bytes: bytes, strategy: str = "optimized", save_debug: bool = True
+    ) -> np.ndarray:
         """
         Preprocess CAPTCHA image for OCR.
 
@@ -759,7 +842,9 @@ class CaptchaSolver:
                 if save_debug and self.current_session_id:
                     try:
                         upscaled_bytes = encode_image(upscaled, add_padding=False)
-                        self.storage.save_debug(self.current_session_id, "1_upscaled", upscaled_bytes)
+                        self.storage.save_debug(
+                            self.current_session_id, "1_upscaled", upscaled_bytes
+                        )
                     except Exception as e:
                         self.log.warning(f"Failed to save debug image (upscaled): {e}")
 
@@ -768,18 +853,25 @@ class CaptchaSolver:
                 if save_debug and self.current_session_id:
                     try:
                         gray_bytes = encode_image(gray, add_padding=False)
-                        self.storage.save_debug(self.current_session_id, "2_grayscale", gray_bytes)
+                        self.storage.save_debug(
+                            self.current_session_id, "2_grayscale", gray_bytes
+                        )
                     except Exception as e:
                         self.log.warning(f"Failed to save debug image (grayscale): {e}")
 
                 # Step 4: Add padding AFTER upscale and grayscale (critical for edge character recognition)
                 padded = add_padding(gray, padding=15, color=255)
-                self.log.debug("Optimized preprocessing complete (with post-upscale padding)", shape=padded.shape)
+                self.log.debug(
+                    "Optimized preprocessing complete (with post-upscale padding)",
+                    shape=padded.shape,
+                )
 
                 if save_debug and self.current_session_id:
                     try:
                         final_bytes = encode_image(padded, add_padding=False)
-                        self.storage.save_debug(self.current_session_id, "3_final_optimized", final_bytes)
+                        self.storage.save_debug(
+                            self.current_session_id, "3_final_optimized", final_bytes
+                        )
                     except Exception as e:
                         self.log.warning(f"Failed to save debug image (final): {e}")
 
@@ -794,7 +886,9 @@ class CaptchaSolver:
             if save_debug and self.current_session_id:
                 try:
                     upscaled_bytes = encode_image(upscaled, add_padding=False)
-                    self.storage.save_debug(self.current_session_id, "1_upscaled", upscaled_bytes)
+                    self.storage.save_debug(
+                        self.current_session_id, "1_upscaled", upscaled_bytes
+                    )
                 except Exception as e:
                     self.log.warning(f"Failed to save debug image (upscaled): {e}")
 
@@ -804,7 +898,9 @@ class CaptchaSolver:
             if save_debug and self.current_session_id:
                 try:
                     gray_bytes = encode_image(gray, add_padding=False)
-                    self.storage.save_debug(self.current_session_id, "2_grayscale", gray_bytes)
+                    self.storage.save_debug(
+                        self.current_session_id, "2_grayscale", gray_bytes
+                    )
                 except Exception as e:
                     self.log.warning(f"Failed to save debug image (grayscale): {e}")
 
@@ -815,9 +911,13 @@ class CaptchaSolver:
                 if save_debug and self.current_session_id:
                     try:
                         final_bytes = encode_image(gray, add_padding=False)
-                        self.storage.save_debug(self.current_session_id, "5_final_grayscale", final_bytes)
+                        self.storage.save_debug(
+                            self.current_session_id, "5_final_grayscale", final_bytes
+                        )
                     except Exception as e:
-                        self.log.warning(f"Failed to save debug image (final grayscale): {e}")
+                        self.log.warning(
+                            f"Failed to save debug image (final grayscale): {e}"
+                        )
 
                 return gray
 
@@ -833,12 +933,16 @@ class CaptchaSolver:
                     self.log.debug("Applied CLAHE contrast enhancement")
 
             # Apply threshold
-            binary = apply_threshold(gray, method="otsu" if strategy != "adaptive" else "adaptive")
+            binary = apply_threshold(
+                gray, method="otsu" if strategy != "adaptive" else "adaptive"
+            )
             self.log.debug(f"Applied {strategy} thresholding")
             if save_debug and self.current_session_id:
                 try:
                     threshold_bytes = encode_image(binary, add_padding=False)
-                    self.storage.save_debug(self.current_session_id, "3_threshold", threshold_bytes)
+                    self.storage.save_debug(
+                        self.current_session_id, "3_threshold", threshold_bytes
+                    )
                 except Exception as e:
                     self.log.warning(f"Failed to save debug image (threshold): {e}")
 
@@ -847,7 +951,9 @@ class CaptchaSolver:
             if save_debug and self.current_session_id and was_inverted:
                 try:
                     inverted_bytes = encode_image(inverted, add_padding=False)
-                    self.storage.save_debug(self.current_session_id, "4_inverted", inverted_bytes)
+                    self.storage.save_debug(
+                        self.current_session_id, "4_inverted", inverted_bytes
+                    )
                 except Exception as e:
                     self.log.warning(f"Failed to save debug image (inverted): {e}")
 
@@ -862,7 +968,9 @@ class CaptchaSolver:
             if save_debug and self.current_session_id:
                 try:
                     final_bytes = encode_image(final, add_padding=False)
-                    self.storage.save_debug(self.current_session_id, "5_final", final_bytes)
+                    self.storage.save_debug(
+                        self.current_session_id, "5_final", final_bytes
+                    )
                 except Exception as e:
                     self.log.warning(f"Failed to save debug image (final): {e}")
 

@@ -4,6 +4,7 @@ This module handles the registration workflow automation including OTP verificat
 """
 
 import time
+from typing import Optional
 
 from playwright.async_api import Page
 
@@ -119,13 +120,24 @@ class RegistrationAutomation(BasePortalAutomation):
             )
 
             # Generate and fetch OTP
-            otp_timestamp = await self._generate_otp(page_helper)
+            otp_success, otp_timestamp = await self._generate_otp(page_helper)
+            if not otp_success or otp_timestamp is None:
+                raise BrowserAutomationException(
+                    "Failed to generate OTP - validation error detected. "
+                    "Please check that all fields (consumer number, mobile, email) are filled correctly."
+                )
             otp = await self._fetch_otp(email, otp_timestamp)
 
             # Fill credentials and submit
-            await self._fill_credentials_and_submit(
+            registration_success = await self._fill_credentials_and_submit(
                 page_helper, otp, login_name, password
             )
+
+            if not registration_success:
+                raise BrowserAutomationException(
+                    "Registration submission failed - error dialog detected. "
+                    "Please check OTP, login name, and password fields."
+                )
 
             self.log.info("Registration form submitted successfully")
 
@@ -178,29 +190,35 @@ class RegistrationAutomation(BasePortalAutomation):
 
         self.log.debug("Consumer details filled")
 
-    async def _generate_otp(self, page_helper: PageHelper) -> float:
-        """Click Generate OTP button and return timestamp.
+    async def _generate_otp(
+        self, page_helper: PageHelper
+    ) -> tuple[bool, Optional[float]]:
+        """Click Generate OTP button and return success status and timestamp.
 
-        Sets up dialog listener to handle any confirmation dialogs.
+        Sets up dialog listener to detect validation errors (e.g., missing mobile number).
 
         Args:
             page_helper: PageHelper instance
 
         Returns:
-            Timestamp when OTP was generated (for email filtering)
+            Tuple of (success, timestamp):
+            - success: True if OTP generated successfully, False if validation error detected
+            - timestamp: Unix timestamp when OTP button was clicked (None if failed)
         """
         self.log.debug("Generating OTP")
 
-        # Set up dialog listener
+        # Set up dialog listener to detect validation errors
         dialog_accepted = False
+        dialog_message = None
 
         async def handle_dialog(dialog):
-            nonlocal dialog_accepted
+            nonlocal dialog_accepted, dialog_message
             self.log.info(
                 "Dialog detected after Generate OTP",
                 type=dialog.type,
                 message=dialog.message,
             )
+            dialog_message = dialog.message
             await dialog.accept()
             dialog_accepted = True
             self.log.debug("Dialog accepted")
@@ -216,21 +234,43 @@ class RegistrationAutomation(BasePortalAutomation):
             timeout=10000,
         )
 
-        # Wait for dialog to be handled
+        # Wait for dialog to appear
         await page_helper.page.wait_for_timeout(1000)
 
         # Remove listener
         page_helper.page.remove_listener("dialog", handle_dialog)
 
+        # Check if dialog was detected (indicates validation error)
         if dialog_accepted:
-            self.log.debug("Dialog was handled")
+            # Check if it's an error dialog (not just a confirmation)
+            error_keywords = [
+                "please enter",
+                "invalid",
+                "error",
+                "required",
+                "missing",
+                "mobile",
+                "email",
+                "consumer",
+            ]
+            is_error = any(
+                keyword.lower() in dialog_message.lower() for keyword in error_keywords
+            )
+            if is_error:
+                self.log.warning(
+                    "Validation error dialog detected",
+                    message=dialog_message,
+                )
+                return (False, None)
+            else:
+                self.log.debug("Confirmation dialog handled", message=dialog_message)
 
         self.log.info("OTP generation initiated", timestamp=otp_timestamp)
 
         # Wait for OTP email to arrive
         await page_helper.page.wait_for_timeout(10000)
 
-        return otp_timestamp
+        return (True, otp_timestamp)
 
     async def _fetch_otp(self, email: str, otp_timestamp: float) -> str:
         """Fetch OTP from email.
@@ -273,14 +313,23 @@ class RegistrationAutomation(BasePortalAutomation):
         otp: str,
         login_name: str,
         password: str,
-    ) -> None:
+    ) -> bool:
         """Fill OTP, login name, password and submit registration.
+
+        This method detects if registration failed by listening for error dialogs.
 
         Args:
             page_helper: PageHelper instance
             otp: OTP from email
             login_name: Login username
             password: Account password
+
+        Returns:
+            True if registration successful (no error dialog)
+            False if error dialog appeared (registration failed)
+
+        Raises:
+            BrowserAutomationException: If filling credentials or submitting fails
         """
         self.log.debug("Filling credentials and submitting")
 
@@ -312,13 +361,53 @@ class RegistrationAutomation(BasePortalAutomation):
             timeout=10000,
         )
 
+        # Set up dialog listener to detect registration failures
+        dialog_accepted = False
+        dialog_message = None
+
+        async def handle_dialog(dialog):
+            nonlocal dialog_accepted, dialog_message
+            self.log.info(
+                "Dialog detected after Registration Submit",
+                type=dialog.type,
+                message=dialog.message,
+            )
+            dialog_message = dialog.message
+            await dialog.accept()
+            dialog_accepted = True
+            self.log.debug("Dialog accepted")
+
+        # Add dialog listener before clicking submit
+        page_helper.page.on("dialog", handle_dialog)
+
         # Submit form
         await page_helper.wait_and_click(
             self.SELECTORS["submit_btn"],
             timeout=10000,
         )
 
-        # Wait for navigation after submission
-        await page_helper.wait_for_navigation(timeout=10000)
+        # Wait briefly for dialog or navigation
+        await page_helper.page.wait_for_timeout(2000)
 
-        self.log.debug("Registration submitted")
+        # Remove listener
+        page_helper.page.remove_listener("dialog", handle_dialog)
+
+        # Check if dialog was detected (indicates registration failure)
+        if dialog_accepted:
+            self.log.warning(
+                "Registration failure dialog detected", message=dialog_message
+            )
+            return False
+
+        # Try to wait for navigation (confirms success)
+        try:
+            await page_helper.wait_for_navigation(timeout=10000)
+            self.log.info("Registration navigation successful")
+        except Exception as e:
+            self.log.debug(
+                "Navigation wait timed out, but registration may still be successful",
+                error=str(e),
+            )
+
+        self.log.debug("Registration submitted successfully")
+        return True

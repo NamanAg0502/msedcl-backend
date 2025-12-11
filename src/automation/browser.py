@@ -297,16 +297,24 @@ class PageHelper:
     ) -> None:
         """Wait for element and fill with proper event triggering"""
         try:
-            self.log.debug("Waiting for element to fill", selector=selector)
+            self.log.debug(
+                "Waiting for element to fill",
+                selector=selector,
+                value_length=len(str(value)) if value else 0,
+            )
             await self.page.wait_for_selector(
                 selector, state="visible", timeout=timeout
             )
 
-            # Clear the field first
-            await self.page.fill(selector, "", timeout=timeout)
+            # Clear the field first (select all and delete)
+            await self.page.click(selector, timeout=timeout)
+            await self.page.keyboard.press("Control+A")
+            await self.page.keyboard.press("Delete")
+            await self.page.wait_for_timeout(100)  # Small delay for clearing
 
-            # Fill with the value
-            await self.page.fill(selector, value, timeout=timeout)
+            # Fill with the value using type for better compatibility
+            if value:
+                await self.page.type(selector, str(value), delay=50, timeout=timeout)
 
             # Trigger input and change events to ensure form validation
             await self.page.evaluate(
@@ -316,12 +324,28 @@ class PageHelper:
                         element.dispatchEvent(new Event('input', { bubbles: true }));
                         element.dispatchEvent(new Event('change', { bubbles: true }));
                         element.dispatchEvent(new Event('blur', { bubbles: true }));
+                        // Also trigger keyup for some forms
+                        element.dispatchEvent(new Event('keyup', { bubbles: true }));
                     }
                 }""",
-                selector
+                selector,
             )
 
-            self.log.debug("Element filled", selector=selector)
+            # Verify the value was filled
+            filled_value = await self.page.input_value(selector)
+            self.log.debug(
+                "Element filled",
+                selector=selector,
+                filled_value_length=len(str(filled_value)) if filled_value else 0,
+            )
+
+            if str(filled_value) != str(value):
+                self.log.warning(
+                    "Value mismatch after fill",
+                    selector=selector,
+                    expected=value,
+                    actual=filled_value,
+                )
         except PlaywrightTimeoutError:
             self.log.error("Timeout waiting for element to fill", selector=selector)
             raise BrowserAutomationException(f"Timeout waiting for element: {selector}")

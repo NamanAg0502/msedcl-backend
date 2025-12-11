@@ -20,6 +20,7 @@ from src.schemas.task import JobResponse, JobType, JobStatus
 from src.models.enums import ConsumerStatus
 from src.core.logging import get_logger
 from src.utils.exceptions import DuplicateConsumerError
+from src.core.database import DatabaseManager
 
 logger = get_logger(__name__)
 
@@ -35,54 +36,84 @@ async def register_consumer(
     """
     Register new consumer.
     - Validates MSEDCL consumer ID format
-    - Creates consumer record
+    - Creates consumer record with generated credentials
     - Queues registration job
     - Returns consumer with 'pending' status
+
+    Note: This endpoint creates a consumer record but the actual portal registration
+    happens via the registration job workflow. Use /api/v1/jobs/registration for
+    complete registration flow.
     """
     try:
-        # For now, create consumer directly since ConsumerService.create_consumer
-        # may not handle user_id properly
-        from src.models.consumer import Consumer
-        from datetime import datetime
-
-        consumer = Consumer(
-            consumer_number=data.msedcl_consumer_id,
-            name="",  # Will be populated during registration
-            username="",  # Will be provided during registration
-            password="",  # Will be provided during registration
-            email="",
-            is_active=True,
-            last_bill_date=None,
-            created_at=datetime.utcnow(),
-            updated_at=datetime.utcnow(),
+        from src.repositories.consumer_repository import ConsumerRepository
+        from src.repositories.job_repository import JobRepository
+        from src.utils.login_name import (
+            generate_unique_login_name,
+            generate_default_password,
+            generate_mobile_number,
         )
+        from src.core.config import settings
+        from src.models.enums import ConsumerStatus
 
-        service.db.add(consumer)
-        await service.db.flush()
-        await service.db.commit()
+        # Use database session from service
+        async with service.db.begin():
+            consumer_repo = ConsumerRepository(service.db)
 
-        # Queue registration job
-        # Use JobType from schemas/task.py - need to map REGISTRATION
-        # For now, use a generic task type
-        job = await job_service.create_job(
-            task_type=JobType.LOGIN,  # Will be changed to REGISTRATION when enum is updated
-            consumer_id=consumer.id,
-        )
+            # Check if consumer already exists
+            existing = await consumer_repo.get_by_consumer_number(
+                data.msedcl_consumer_id
+            )
+            if existing:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Consumer {data.msedcl_consumer_id} already exists",
+                )
 
-        logger.info(
-            f"Consumer registered: {data.msedcl_consumer_id} "
-            f"for user {user_id}, job {job.id}"
-        )
+            # Generate unique login name
+            login_name = await generate_unique_login_name(
+                service.db, data.msedcl_consumer_id
+            )
 
-        # Return response
-        return ConsumerResponse(
-            id=consumer.id,
-            msedcl_consumer_id=consumer.msedcl_consumer_id,
-            status=ConsumerStatus.PENDING,
-            last_bill_date=None,
-            last_sync_at=None,
-            created_at=consumer.created_at,
-        )
+            # Use base GMAIL_ACCOUNT email (no plus addressing)
+            email = settings.GMAIL_ACCOUNT
+
+            # Get or generate mobile number
+            mobile_number = getattr(settings, "DEFAULT_MOBILE_NUMBER", None)
+            if not mobile_number:
+                mobile_number = generate_mobile_number()
+
+            # Create consumer record
+            consumer = await consumer_repo.create(
+                {
+                    "msedcl_consumer_id": data.msedcl_consumer_id,
+                    "login_name": login_name,
+                    "password_encrypted": generate_default_password(),
+                    "email_assigned": email,
+                    "mobile_number": mobile_number,
+                    "status": ConsumerStatus.PENDING.value,
+                }
+            )
+
+            # Queue registration job
+            job_repo = JobRepository(service.db)
+            job = await job_repo.create_job(
+                job_type="registration",
+                consumer_id=consumer.id,
+            )
+
+            logger.info(
+                f"Consumer registered: {data.msedcl_consumer_id}, job {job['id']}"
+            )
+
+            # Return response
+            return ConsumerResponse(
+                id=consumer.id,
+                msedcl_consumer_id=consumer.msedcl_consumer_id,
+                status=ConsumerStatus.PENDING,
+                last_bill_date=None,
+                last_sync_at=None,
+                created_at=consumer.created_at,
+            )
 
     except DuplicateConsumerError as e:
         raise HTTPException(

@@ -138,27 +138,55 @@ async def create_registration_job(
         job_repo = JobRepository(db)
 
         # Check if consumer already exists
-        existing = await consumer_repo.get_by_consumer_number(request.consumer_number)
-        if existing:
-            logger.warning(f"Consumer already exists: {request.consumer_number}")
-            raise DuplicateConsumerError(
-                f"Consumer {request.consumer_number} already exists"
+        try:
+            existing = await consumer_repo.get_by_consumer_number(
+                request.consumer_number
             )
+            if existing:
+                logger.warning(f"Consumer already exists: {request.consumer_number}")
+                raise DuplicateConsumerError(
+                    f"Consumer {request.consumer_number} already exists"
+                )
+        except Exception as e:
+            # Rollback on error and re-raise
+            await db.rollback()
+            raise
 
         # Create consumer record (PENDING status)
-        from src.utils.login_name import generate_unique_login_name
+        from src.utils.login_name import (
+            generate_unique_login_name,
+            generate_default_password,
+        )
         from src.core.config import settings
         from src.models.enums import ConsumerStatus
 
-        login_name = await generate_unique_login_name(request.consumer_number, db)
+        try:
+            login_name = await generate_unique_login_name(db, request.consumer_number)
+        except Exception as e:
+            await db.rollback()
+            raise
 
+        # Use base GMAIL_ACCOUNT email (no plus addressing)
+        email = settings.GMAIL_ACCOUNT
+
+        # Get mobile number from settings or generate one
+        mobile_number = getattr(settings, "DEFAULT_MOBILE_NUMBER", None)
+        if not mobile_number:
+            # Generate a default mobile number if not configured
+            from src.utils.login_name import generate_mobile_number
+
+            mobile_number = generate_mobile_number()
+
+        # Create consumer with status as lowercase string
+        # SafeEnum will handle conversion and the database will cast it to enum type
         consumer = await consumer_repo.create(
             {
                 "msedcl_consumer_id": request.consumer_number,
                 "login_name": login_name,
-                "password_encrypted": settings.DEFAULT_PASSWORD,
-                "email_assigned": settings.GMAIL_ACCOUNT,
-                "status": ConsumerStatus.PENDING,
+                "password_encrypted": generate_default_password(),
+                "email_assigned": email,  # Base email address
+                "mobile_number": mobile_number,  # Mobile number for registration
+                "status": "pending",  # Lowercase string - will be cast to enum in DB
             }
         )
 
@@ -172,6 +200,9 @@ async def create_registration_job(
                 "attempt": 0,
             }
         )
+
+        # Commit transaction to ensure data is persisted
+        await db.commit()
 
         logger.info(
             f"Registration job created: job_id={job['id']}, consumer_id={consumer.id}"
@@ -260,6 +291,9 @@ async def create_sync_job(
             }
         )
 
+        # Commit transaction to ensure data is persisted
+        await db.commit()
+
         logger.info(f"Sync job created: job_id={job['id']}, consumer_id={consumer.id}")
 
         return JobResponse(
@@ -323,7 +357,9 @@ async def create_bulk_sync_jobs(
         # Determine which consumers to sync
         if request.consumer_ids:
             consumer_ids = request.consumer_ids
-            logger.info(f"Creating sync jobs for {len(consumer_ids)} specified consumers")
+            logger.info(
+                f"Creating sync jobs for {len(consumer_ids)} specified consumers"
+            )
         else:
             # Get all consumers due for sync
             consumer_ids = await consumer_repo.get_consumers_due_for_sync()

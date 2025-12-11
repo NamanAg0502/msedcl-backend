@@ -50,14 +50,18 @@ class Settings(BaseSettings):
     PADDLE_OCR_MODEL_DIR: str = "./paddle_models"
 
     # CAPTCHA
-    CAPTCHA_CONFIDENCE_THRESHOLD: float = 0.65  # 65% confidence threshold (research-backed)
+    CAPTCHA_CONFIDENCE_THRESHOLD: float = (
+        0.65  # 65% confidence threshold (research-backed)
+    )
     CAPTCHA_MAX_ATTEMPTS: int = 3
     CAPTCHA_CHARACTER_LENGTH: int = 6
 
     # CAPTCHA Preprocessing (Phase 1 & 2 settings)
     CAPTCHA_UPSCALE_TARGET_HEIGHT: int = 300  # POC-proven optimal height
     CAPTCHA_UPSCALE_MAX_FACTOR: int = 6  # Cap upscaling at 6x
-    CAPTCHA_AUTO_INVERT_THRESHOLD: float = 0.7  # 70% dark pixel ratio triggers inversion
+    CAPTCHA_AUTO_INVERT_THRESHOLD: float = (
+        0.7  # 70% dark pixel ratio triggers inversion
+    )
     CAPTCHA_EDGE_PROTECTION_WIDTH: int = 30  # Protect 30px on each edge
     CAPTCHA_MEDIAN_BLUR_KERNEL: int = 3  # 3x3 kernel for denoising
     CAPTCHA_MORPHOLOGY_KERNEL: int = 2  # 2x2 kernel for morphological ops
@@ -71,6 +75,12 @@ class Settings(BaseSettings):
     GMAIL_APP_PASSWORD: str = ""  # Required
     OTP_TIMEOUT_SECONDS: int = 90
     OTP_POLL_INTERVAL: int = 5
+
+    # Default credentials for registration
+    DEFAULT_PASSWORD: str = "Msedcl@123"
+    DEFAULT_MOBILE_NUMBER: str = (
+        ""  # Mobile number for registration (should be set in env)
+    )
 
     # Logging
     LOG_LEVEL: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"

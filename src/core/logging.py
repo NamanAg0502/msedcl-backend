@@ -3,41 +3,47 @@
 import json
 import logging
 import sys
-from datetime import datetime
-from typing import Any
+from datetime import datetime, timezone
 
 from src.core.config import settings
-
-
-class JSONFormatter(logging.Formatter):
-    """JSON formatter for structured logging with pretty-printing"""
-
-    def format(self, record: logging.LogRecord) -> str:
-        """Format log record as pretty-printed JSON"""
-        log_data = {
-            "timestamp": datetime.utcnow().isoformat(),
-            "level": record.levelname,
-            "logger": record.name,
-            "message": record.getMessage(),
-            "module": record.module,
-            "function": record.funcName,
-            "line": record.lineno,
-        }
-
-        if record.exc_info:
-            log_data["exception"] = self.formatException(record.exc_info)
-
-        if hasattr(record, "extra_data"):
-            log_data.update(record.extra_data)
-
-        # Pretty-print JSON with indentation
-        return json.dumps(log_data, indent=2, ensure_ascii=False)
 
 
 def setup_logging() -> None:
     """Configure application logging"""
     root_logger = logging.getLogger()
     root_logger.setLevel(settings.LOG_LEVEL)
+
+    class ColorFormatter(logging.Formatter):
+        """Formatter that colorizes log parts and puts level first"""
+
+        RESET = "\033[0m"
+        LEVEL_COLORS = {
+            "DEBUG": "\033[36m",  # cyan
+            "INFO": "\033[32m",  # green
+            "WARNING": "\033[33m",  # yellow
+            "ERROR": "\033[31m",  # red
+            "CRITICAL": "\033[41m",  # red background
+        }
+        TIME_COLOR = "\033[90m"  # bright black
+        NAME_COLOR = "\033[35m"  # magenta
+        MESSAGE_COLOR = "\033[97m"  # bright white
+
+        def format(self, record: logging.LogRecord) -> str:
+            level_color = self.LEVEL_COLORS.get(record.levelname, "")
+            asctime = self.formatTime(record, self.datefmt)
+            message = record.getMessage()
+
+            if record.exc_info:
+                message = f"{message}\n{self.formatException(record.exc_info)}"
+            if record.stack_info:
+                message = f"{message}\n{self.formatStack(record.stack_info)}"
+
+            return (
+                f"{level_color}{record.levelname}{self.RESET} "
+                f"{self.TIME_COLOR}{asctime}{self.RESET} "
+                f"{self.NAME_COLOR}{record.name}{self.RESET} "
+                f"{self.MESSAGE_COLOR}{message}{self.RESET}"
+            )
 
     # Remove existing handlers
     for handler in root_logger.handlers[:]:
@@ -47,12 +53,7 @@ def setup_logging() -> None:
     console_handler = logging.StreamHandler(sys.stdout)
     console_handler.setLevel(settings.LOG_LEVEL)
 
-    if settings.LOG_FORMAT == "json":
-        formatter = JSONFormatter()
-    else:
-        formatter = logging.Formatter(
-            "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
-        )
+    formatter = ColorFormatter(datefmt="%H:%M:%S")
 
     console_handler.setFormatter(formatter)
     root_logger.addHandler(console_handler)

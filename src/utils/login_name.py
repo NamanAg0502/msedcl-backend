@@ -98,7 +98,10 @@ async def _is_login_name_available(
         True if login name is available, False otherwise
     """
     try:
-        stmt = select(consumers).where(consumers.c.login_name == login_name)
+        # Only select login_name to avoid column mismatch issues
+        stmt = select(consumers.c.login_name).where(
+            consumers.c.login_name == login_name
+        )
         result = await db.execute(stmt)
         row = result.fetchone()
         return row is None
@@ -106,6 +109,11 @@ async def _is_login_name_available(
         logger.error(
             f"Error checking login name availability for '{login_name}': {str(e)}"
         )
+        # Rollback the transaction on error
+        try:
+            await db.rollback()
+        except Exception:
+            pass
         # On error, assume not available to be safe
         return False
 
@@ -124,7 +132,9 @@ def generate_mobile_number() -> str:
     """Generate a mobile number for new registrations.
 
     Returns:
-        Mobile number string
+        Mobile number string (10 digits, starting with 6-9)
     """
-    number = random.randint(7000000000000, 9999999999999)
-    return f"{number}"
+    # Generate a valid Indian mobile number (10 digits, starting with 6-9)
+    first_digit = random.choice(["6", "7", "8", "9"])
+    remaining_digits = "".join([str(random.randint(0, 9)) for _ in range(9)])
+    return f"{first_digit}{remaining_digits}"
