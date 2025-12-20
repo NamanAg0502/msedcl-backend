@@ -12,6 +12,8 @@ from playwright.async_api import (
     Page,
     Playwright,
     async_playwright,
+)
+from playwright.async_api import (
     TimeoutError as PlaywrightTimeoutError,
 )
 
@@ -306,11 +308,17 @@ class PageHelper:
                 selector, state="visible", timeout=timeout
             )
 
-            # Clear the field first (select all and delete)
-            await self.page.click(selector, timeout=timeout)
-            await self.page.keyboard.press("Control+A")
-            await self.page.keyboard.press("Delete")
+            # Clear the field first using triple-click (select all) + delete
+            # This works cross-platform unlike Control+A/Meta+A
+            await self.page.click(selector, click_count=3, timeout=timeout)
+            await self.page.keyboard.press("Backspace")
             await self.page.wait_for_timeout(100)  # Small delay for clearing
+
+            # Also try to clear using fill with empty string first
+            try:
+                await self.page.fill(selector, "", timeout=1000)
+            except Exception:
+                pass  # Ignore if fill doesn't work
 
             # Fill with the value using type for better compatibility
             if value:

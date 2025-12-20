@@ -4,21 +4,18 @@ import traceback
 from typing import Optional
 from uuid import UUID
 
-from src.worker.queue import JobQueue
 from src.automation.browser import BrowserManager
 from src.core.config import Settings
-from src.core.logging import get_logger
 from src.core.database import DatabaseManager
-from src.models.enums import JobType, ErrorType
+from src.core.logging import get_logger
+from src.models.enums import ErrorType, JobType
+from src.utils.exceptions import (
+    ConsumerNotFoundError,
+    MSEDCLException,
+)
+from src.worker.queue import JobQueue
 from src.workflows.registration import RegistrationWorkflow
 from src.workflows.sync import SyncWorkflow
-from src.utils.exceptions import (
-    CAPTCHAException,
-    LoginException,
-    BrowserAutomationException,
-    StorageException,
-    ConsumerNotFoundError,
-)
 
 logger = get_logger(__name__)
 
@@ -65,6 +62,8 @@ class JobProcessor:
                 await self.process_registration(job)
             elif job_type == JobType.SYNC.value:
                 await self.process_sync(job)
+            elif job_type == JobType.PARSING.value:
+                await self.process_parsing(job)
             else:
                 raise ValueError(f"Unknown job type: {job_type}")
 
@@ -109,6 +108,11 @@ class JobProcessor:
         Execute registration workflow using RegistrationWorkflow.
         This handles the complete consumer registration process including
         browser automation, CAPTCHA solving, OTP handling, and bill downloads.
+
+        Database best practices:
+        - Uses transaction with automatic rollback on failure
+        - Commits only on successful completion
+        - Updates consumer status to FAILED on error
         """
         job_id = job["id"]
         consumer_id = job["consumer_id"]
@@ -118,61 +122,104 @@ class JobProcessor:
             extra={"job_id": str(job_id), "consumer_id": str(consumer_id)},
         )
 
-        # Get database session
+        # Get database session with transaction management
         async with self.db_manager.get_session() as db:
-            # Get consumer by ID to retrieve consumer_number
-            from src.repositories.consumer_repository import ConsumerRepository
+            try:
+                # Get consumer by ID to retrieve consumer_number
+                from src.repositories.consumer_repository import ConsumerRepository
 
-            consumer_repo = ConsumerRepository(db)
-            consumer = await consumer_repo.get_by_id(consumer_id)
+                consumer_repo = ConsumerRepository(db)
+                consumer = await consumer_repo.get_by_id(consumer_id)
 
-            if not consumer:
-                raise ConsumerNotFoundError(f"Consumer {consumer_id} not found")
+                if not consumer:
+                    raise ConsumerNotFoundError(f"Consumer {consumer_id} not found")
 
-            consumer_number = consumer.msedcl_consumer_id
+                consumer_number = consumer.msedcl_consumer_id
 
-            # Initialize workflow dependencies
-            from src.automation.session_manager import SessionManager
-            from src.automation.captcha import CaptchaSolver
-            from src.automation.otp import OTPFetcher
+                # Initialize workflow dependencies
+                from src.automation.captcha import CaptchaSolver
+                from src.automation.otp_service import OTPService
 
-            session_manager = SessionManager(db)
-            captcha_solver = CaptchaSolver(self.settings)
-            await captcha_solver.initialize()  # Initialize OCR model
-            otp_fetcher = OTPFetcher(self.settings)
+                captcha_solver = CaptchaSolver(self.settings)
+                await captcha_solver.initialize()  # Initialize OCR model
+                otp_service = OTPService(self.settings)
 
-            # Create registration workflow
-            workflow = RegistrationWorkflow(
-                db=db,
-                browser_manager=self.browser,
-                session_manager=session_manager,
-                captcha_solver=captcha_solver,
-                otp_fetcher=otp_fetcher,
-            )
+                # Create registration workflow
+                workflow = RegistrationWorkflow(
+                    db=db,
+                    browser_manager=self.browser,
+                    captcha_solver=captcha_solver,
+                    otp_service=otp_service,
+                    job_id=job_id,
+                    queue=self.queue,
+                )
 
-            # Execute workflow with existing consumer (consumer already created by API)
-            result = await workflow.execute_with_consumer(consumer_id=consumer_id)
+                # Execute workflow with existing consumer (consumer already created by API)
+                result = await workflow.execute_with_consumer(consumer_id=consumer_id)
 
-            self.log.info(
-                f"Registration completed for consumer {consumer_id}: {result['bills_downloaded']} bills downloaded",
-                extra={
-                    "job_id": str(job_id),
-                    "consumer_id": str(consumer_id),
-                    "bills_downloaded": result["bills_downloaded"],
-                },
-            )
+                # Commit transaction on success
+                await db.commit()
 
-            # Update job progress
-            await self.queue.update_progress(
-                job_id=job_id,
-                bills_completed=result.get("bill_dates", []),
-                bills_pending=[],
-            )
+                self.log.info(
+                    f"Registration completed for consumer {consumer_id}: {result['bills_downloaded']} bills downloaded",
+                    extra={
+                        "job_id": str(job_id),
+                        "consumer_id": str(consumer_id),
+                        "bills_downloaded": result["bills_downloaded"],
+                    },
+                )
+
+                # Update job progress
+                await self.queue.update_progress(
+                    job_id=job_id,
+                    bills_completed=result.get("bill_dates", []),
+                    bills_pending=[],
+                )
+
+            except Exception as e:
+                # Rollback any pending changes
+                await db.rollback()
+                self.log.error(
+                    f"Registration failed, transaction rolled back",
+                    extra={
+                        "job_id": str(job_id),
+                        "consumer_id": str(consumer_id),
+                        "error": str(e),
+                    },
+                )
+
+                # Update consumer status to FAILED (in new transaction)
+                try:
+                    async with self.db_manager.get_session() as fail_db:
+                        from src.models.enums import ConsumerStatus
+                        from src.repositories.consumer_repository import (
+                            ConsumerRepository,
+                        )
+
+                        fail_repo = ConsumerRepository(fail_db)
+                        await fail_repo.update(
+                            consumer_id,
+                            {
+                                "status": ConsumerStatus.FAILED,
+                                "failure_reason": str(e)[:500],
+                            },
+                        )
+                        await fail_db.commit()
+                except Exception as update_err:
+                    self.log.warning(
+                        f"Failed to update consumer status to FAILED: {update_err}"
+                    )
+
+                raise
 
     async def process_sync(self, job: dict) -> None:
         """
         Execute sync workflow using SyncWorkflow.
         This handles session restoration, login if needed, and downloading the latest bill.
+
+        Database best practices:
+        - Uses transaction with automatic rollback on failure
+        - Commits only on successful completion
         """
         job_id = job["id"]
         consumer_id = job["consumer_id"]
@@ -182,107 +229,193 @@ class JobProcessor:
             extra={"job_id": str(job_id), "consumer_id": str(consumer_id)},
         )
 
+        # Get database session with transaction management
+        async with self.db_manager.get_session() as db:
+            try:
+                # Initialize workflow dependencies
+                from src.automation.captcha import CaptchaSolver
+                from src.automation.otp_service import OTPService
+
+                captcha_solver = CaptchaSolver(self.settings)
+                await captcha_solver.initialize()  # Initialize OCR model
+                otp_service = OTPService(self.settings)
+
+                # Create sync workflow
+                workflow = SyncWorkflow(
+                    db=db,
+                    browser_manager=self.browser,
+                    captcha_solver=captcha_solver,
+                    otp_service=otp_service,
+                    job_id=job_id,
+                    queue=self.queue,
+                )
+
+                # Execute workflow - it handles session restoration, login, and bill sync
+                result = await workflow.execute(consumer_id=consumer_id)
+
+                # Commit transaction on success
+                await db.commit()
+
+                self.log.info(
+                    f"Sync completed for consumer {consumer_id}: {result['bill_downloaded']}",
+                    extra={
+                        "job_id": str(job_id),
+                        "consumer_id": str(consumer_id),
+                        "bill_downloaded": result.get("bill_downloaded", False),
+                        "bill_date": result.get("bill_date"),
+                    },
+                )
+
+                # Update job progress
+                bill_dates = (
+                    [result["bill_date"]] if result.get("bill_downloaded") else []
+                )
+                await self.queue.update_progress(
+                    job_id=job_id,
+                    bills_completed=bill_dates,
+                    bills_pending=[],
+                )
+
+            except Exception as e:
+                # Rollback any pending changes
+                await db.rollback()
+                self.log.error(
+                    f"Sync failed, transaction rolled back",
+                    extra={
+                        "job_id": str(job_id),
+                        "consumer_id": str(consumer_id),
+                        "error": str(e),
+                    },
+                )
+                raise
+
+    async def process_parsing(self, job: dict) -> None:
+        """
+        Execute parsing workflow for a bill.
+        This handles PDF extraction using pdfplumber, field mapping,
+        validation, and data storage.
+
+        Runs inline in the main worker (no separate parser worker needed).
+        """
+        job_id = job["id"]
+        consumer_id = job["consumer_id"]
+        bill_id = job["bill_id"]
+
+        self.log.info(
+            f"Starting parsing for bill {bill_id}",
+            extra={
+                "job_id": str(job_id),
+                "consumer_id": str(consumer_id),
+                "bill_id": str(bill_id),
+            },
+        )
+
         # Get database session
         async with self.db_manager.get_session() as db:
-            # Initialize workflow dependencies
-            from src.automation.session_manager import SessionManager
-            from src.automation.captcha import CaptchaSolver
-            from src.automation.otp import OTPFetcher
+            from src.models.enums import ParsingStatus
+            from src.parser.service import ParserService
+            from src.repositories.bill_repository import BillRepository
+            from src.repositories.consumer_repository import ConsumerRepository
+            from src.repositories.parsed_data_repository import ParsedDataRepository
+            from src.repositories.storage_repository import get_storage_repository
 
-            session_manager = SessionManager(db)
-            captcha_solver = CaptchaSolver(self.settings)
-            await captcha_solver.initialize()  # Initialize OCR model
-            otp_fetcher = OTPFetcher(self.settings)
+            bill_repo = BillRepository(db)
+            consumer_repo = ConsumerRepository(db)
+            parsed_data_repo = ParsedDataRepository(db)
+            storage_repo = get_storage_repository()
 
-            # Create sync workflow
-            workflow = SyncWorkflow(
-                db=db,
-                browser_manager=self.browser,
-                session_manager=session_manager,
-                captcha_solver=captcha_solver,
-                otp_fetcher=otp_fetcher,
+            # Get bill record
+            bill = await bill_repo.get_by_id(bill_id)
+            if not bill:
+                raise ValueError(f"Bill {bill_id} not found")
+
+            # Get consumer for consumer_no
+            consumer = await consumer_repo.get_by_id(consumer_id)
+            if not consumer:
+                raise ConsumerNotFoundError(f"Consumer {consumer_id} not found")
+
+            # Check if already parsed
+            if await parsed_data_repo.exists(bill_id):
+                self.log.info(
+                    f"Bill {bill_id} already parsed, skipping",
+                    extra={"job_id": str(job_id), "bill_id": str(bill_id)},
+                )
+                return
+
+            # Update bill status to processing
+            await bill_repo.update(
+                bill_id, {"parsing_status": ParsingStatus.PROCESSING.value}
             )
 
-            # Execute workflow - it handles session restoration, login, and bill sync
-            result = await workflow.execute(consumer_id=consumer_id)
+            try:
+                # Download PDF from storage
+                self.log.info(f"Downloading PDF from {bill.storage_path}")
+                pdf_bytes = await storage_repo.download_bill_pdf(bill.storage_path)
 
-            self.log.info(
-                f"Sync completed for consumer {consumer_id}: {result['bill_downloaded']}",
-                extra={
-                    "job_id": str(job_id),
-                    "consumer_id": str(consumer_id),
-                    "bill_downloaded": result.get("bill_downloaded", False),
-                    "bill_date": result.get("bill_date"),
-                },
-            )
+                # Initialize parser service
+                parser_service = ParserService()
+                await parser_service.initialize()
 
-            # Update job progress
-            bill_dates = [result["bill_date"]] if result.get("bill_downloaded") else []
-            await self.queue.update_progress(
-                job_id=job_id,
-                bills_completed=bill_dates,
-                bills_pending=[],
-            )
+                try:
+                    # Parse the PDF
+                    fields, validation_result = await parser_service.parse_pdf_bytes(
+                        pdf_bytes=pdf_bytes,
+                        bill_id=bill_id,
+                        consumer_no=consumer.msedcl_consumer_id,
+                    )
+
+                    # Prepare data for storage
+                    storage_data = parser_service.prepare_for_storage(
+                        fields, validation_result
+                    )
+
+                    # Create parsed data record
+                    parsed_data = await parsed_data_repo.create(storage_data)
+
+                    # Update bill parsing status
+                    await bill_repo.update(
+                        bill_id, {"parsing_status": ParsingStatus.COMPLETED.value}
+                    )
+
+                    self.log.info(
+                        f"Parsing completed for bill {bill_id}",
+                        extra={
+                            "job_id": str(job_id),
+                            "bill_id": str(bill_id),
+                            "parsed_id": str(parsed_data.id),
+                            "validation_status": validation_result.status,
+                            "confidence": validation_result.confidence_score,
+                        },
+                    )
+
+                finally:
+                    await parser_service.cleanup()
+
+            except Exception as e:
+                # Update bill status to failed
+                await bill_repo.update(
+                    bill_id, {"parsing_status": ParsingStatus.FAILED.value}
+                )
+                raise
 
     def classify_error(self, error: Exception) -> tuple[str, str, bool]:
         """
         Classify error into (type, code, is_permanent).
         Returns: (error_type, error_code, permanent)
 
-        Mappings:
-        - CaptchaError -> ('transient', 'CAPTCHA_FAILED', False)
-        - OTPError -> ('transient', 'OTP_FAILED', False)
-        - SessionExpiredError -> ('session', 'SESSION_EXPIRED', False)
-        - CredentialError -> ('credential', 'INVALID_CREDENTIALS', True)
-        - PortalError -> ('portal', 'PORTAL_ERROR', False)
-        - TimeoutError -> ('transient', 'TIMEOUT', False)
-        - Exception -> ('system', 'UNKNOWN', False)
+        Uses exception class properties for classification instead of
+        fragile string matching. All MSEDCL exceptions define:
+        - error_type: Category (transient, session, credential, portal, system)
+        - error_code: Unique error code
+        - is_permanent: Whether to retry
         """
-        error_class_name = error.__class__.__name__
+        # Use exception properties if it's an MSEDCLException
+        if isinstance(error, MSEDCLException):
+            return (error.error_type, error.error_code, error.is_permanent)
 
-        # CAPTCHA errors (check message first to catch LoginException with CAPTCHA message)
-        if (
-            isinstance(error, CAPTCHAException)
-            or "CAPTCHA" in error_class_name
-            or "captcha" in str(error).lower()
-        ):
-            return (ErrorType.TRANSIENT.value, "CAPTCHA_FAILED", False)
-
-        # OTP errors (check for OTP in name or message)
-        if "OTP" in error_class_name or "otp" in str(error).lower():
-            return (ErrorType.TRANSIENT.value, "OTP_FAILED", False)
-
-        # Session errors
-        if "Session" in error_class_name or "session" in str(error).lower():
-            if "expired" in str(error).lower():
-                return (ErrorType.SESSION.value, "SESSION_EXPIRED", False)
-            return (ErrorType.SESSION.value, "SESSION_ERROR", False)
-
-        # Credential errors (only if not already caught by CAPTCHA/OTP checks above)
-        if isinstance(error, LoginException) or "Credential" in error_class_name:
-            if "invalid" in str(error).lower() or "wrong" in str(error).lower():
-                return (ErrorType.CREDENTIAL.value, "INVALID_CREDENTIALS", True)
-            return (ErrorType.CREDENTIAL.value, "CREDENTIAL_ERROR", True)
-
-        # Portal errors
-        if "Portal" in error_class_name or "portal" in str(error).lower():
-            return (ErrorType.PORTAL.value, "PORTAL_ERROR", False)
-
-        # Timeout errors
-        if isinstance(error, TimeoutError) or "Timeout" in error_class_name:
+        # Handle Python built-in TimeoutError
+        if isinstance(error, TimeoutError):
             return (ErrorType.TRANSIENT.value, "TIMEOUT", False)
 
-        # Storage errors
-        if isinstance(error, StorageException):
-            return (ErrorType.SYSTEM.value, "STORAGE_ERROR", False)
-
-        # Browser automation errors (usually transient)
-        if isinstance(error, BrowserAutomationException):
-            return (ErrorType.TRANSIENT.value, "BROWSER_ERROR", False)
-
-        # Consumer not found (permanent)
-        if isinstance(error, ConsumerNotFoundError):
-            return (ErrorType.SYSTEM.value, "CONSUMER_NOT_FOUND", True)
-
-        # Default: system error, not permanent
+        # Default: system error, not permanent (allows retry)
         return (ErrorType.SYSTEM.value, "UNKNOWN", False)

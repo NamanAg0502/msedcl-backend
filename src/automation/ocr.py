@@ -31,7 +31,6 @@ class OCRService:
             self.ocr = PaddleOCR(
                 use_angle_cls=use_angle_cls,
                 lang=lang,
-                show_log=False,
                 model_storage_directory=settings.PADDLE_OCR_MODEL_DIR,
                 use_gpu=settings.PADDLE_OCR_USE_GPU,
             )
@@ -43,7 +42,7 @@ class OCRService:
     def extract_text(self, image_path: str) -> str:
         """Extract text from image file"""
         try:
-            result = self.ocr.ocr(image_path, cls=True)
+            result = self.ocr.ocr(image_path)
             text = ""
             if result and result[0]:
                 for line in result[0]:
@@ -62,7 +61,7 @@ class OCRService:
             # Convert to numpy array
             img_array = np.array(image)
 
-            result = self.ocr.ocr(img_array, cls=True)
+            result = self.ocr.ocr(img_array)
             text = ""
             if result and result[0]:
                 for line in result[0]:

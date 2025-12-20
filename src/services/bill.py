@@ -1,7 +1,8 @@
-"""Bill service with business logic (refactored to use BillRepository)"""
+"""Bill service with business logic."""
 
 from datetime import datetime
 from uuid import UUID
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.logging import get_logger
@@ -10,8 +11,8 @@ from src.repositories.bill_repository import BillRepository
 from src.schemas.bill import BillCreate
 from src.utils.exceptions import (
     BillNotFoundError,
-    DuplicateBillError,
     DatabaseError,
+    DuplicateBillError,
 )
 
 logger = get_logger(__name__)

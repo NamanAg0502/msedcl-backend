@@ -6,12 +6,12 @@ import sys
 from typing import Optional
 from uuid import UUID
 
-from src.worker.queue import JobQueue
-from src.worker.processor import JobProcessor
 from src.automation.browser import BrowserManager
 from src.core.config import Settings, get_settings
-from src.core.logging import setup_logging, get_logger
 from src.core.database import DatabaseManager
+from src.core.logging import get_logger, setup_logging
+from src.worker.processor import JobProcessor
+from src.worker.queue import JobQueue
 
 logger = get_logger(__name__)
 
@@ -29,6 +29,8 @@ class Worker:
         self.browser: Optional[BrowserManager] = None
         self.db_manager: Optional[DatabaseManager] = None
         self.log = logger
+        self._shutdown_event: Optional[asyncio.Event] = None
+        self._tasks: list[asyncio.Task] = []
 
     async def start(self) -> None:
         """
@@ -41,6 +43,9 @@ class Worker:
         """
         try:
             self.log.info(f"Starting worker {self.worker_id}")
+
+            # Initialize shutdown event
+            self._shutdown_event = asyncio.Event()
 
             # 1. Connect to database (job queue)
             self.queue = JobQueue(
@@ -77,18 +82,30 @@ class Worker:
     async def stop(self) -> None:
         """
         Graceful shutdown:
-        1. Set running = False
-        2. Wait for current job to complete (timeout 60s)
-        3. Close browser
-        4. Close database manager
-        5. Disconnect job queue
+        1. Set running = False and signal shutdown event
+        2. Cancel background tasks
+        3. Wait for current job to complete (timeout 60s)
+        4. Close browser
+        5. Close database manager
+        6. Disconnect job queue
         """
         self.log.info(f"Stopping worker {self.worker_id}")
 
-        # 1. Set running = False
+        # 1. Set running = False and signal shutdown
         self.running = False
+        if self._shutdown_event:
+            self._shutdown_event.set()
 
-        # 2. Wait for current job to complete (timeout 60s)
+        # 2. Cancel background tasks
+        for task in self._tasks:
+            if not task.done():
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+
+        # 3. Wait for current job to complete (timeout 60s)
         if self.current_job_id:
             self.log.info(f"Waiting for current job {self.current_job_id} to complete")
             try:
@@ -104,21 +121,21 @@ class Worker:
             except Exception as e:
                 self.log.error(f"Error waiting for job completion: {e}")
 
-        # 3. Close browser
+        # 4. Close browser
         if self.browser:
             try:
                 await self.browser.stop()
             except Exception as e:
                 self.log.error(f"Error closing browser: {e}")
 
-        # 4. Close database manager
+        # 5. Close database manager
         if self.db_manager:
             try:
                 await self.db_manager.close()
             except Exception as e:
                 self.log.error(f"Error closing database manager: {e}")
 
-        # 5. Disconnect job queue
+        # 6. Disconnect job queue
         if self.queue:
             try:
                 await self.queue.disconnect()
@@ -126,6 +143,13 @@ class Worker:
                 self.log.error(f"Error disconnecting from queue: {e}")
 
         self.log.info(f"Worker {self.worker_id} stopped")
+
+    def request_shutdown(self) -> None:
+        """Request graceful shutdown (called by signal handler)"""
+        self.log.info("Shutdown requested")
+        self.running = False
+        if self._shutdown_event:
+            self._shutdown_event.set()
 
     async def run(self) -> None:
         """
@@ -171,8 +195,16 @@ class Worker:
                     finally:
                         self.current_job_id = None
                 else:
-                    # No jobs available, sleep
-                    await asyncio.sleep(poll_interval)
+                    # No jobs available, wait with interruptible sleep
+                    try:
+                        await asyncio.wait_for(
+                            self._shutdown_event.wait(), timeout=poll_interval
+                        )
+                        # If we get here, shutdown was requested
+                        break
+                    except asyncio.TimeoutError:
+                        # Normal timeout, continue polling
+                        pass
 
             except asyncio.CancelledError:
                 self.log.info("Worker loop cancelled")
@@ -180,13 +212,26 @@ class Worker:
             except Exception as e:
                 self.log.error(f"Error in worker loop: {e}", exc_info=True)
                 # Sleep before retrying to avoid tight error loop
-                await asyncio.sleep(poll_interval)
+                try:
+                    await asyncio.wait_for(
+                        self._shutdown_event.wait(), timeout=poll_interval
+                    )
+                    break
+                except asyncio.TimeoutError:
+                    pass
 
     async def _heartbeat_loop(self, job_id: UUID) -> None:
         """Send periodic heartbeats for a job"""
         try:
             while self.running and self.current_job_id == str(job_id):
-                await asyncio.sleep(30)  # Heartbeat every 30 seconds
+                # Use interruptible sleep
+                try:
+                    await asyncio.wait_for(self._shutdown_event.wait(), timeout=30)
+                    # Shutdown requested
+                    break
+                except asyncio.TimeoutError:
+                    pass
+
                 if self.queue and self.running:
                     await self.queue.heartbeat(job_id)
         except asyncio.CancelledError:
@@ -195,6 +240,7 @@ class Worker:
     async def run_recovery(self) -> None:
         """
         Background task: recover stuck jobs every hour.
+        Uses interruptible sleep so it can exit quickly on shutdown.
         """
         recovery_interval = 3600  # 1 hour
 
@@ -204,7 +250,17 @@ class Worker:
 
         while self.running:
             try:
-                await asyncio.sleep(recovery_interval)
+                # Use interruptible sleep
+                try:
+                    await asyncio.wait_for(
+                        self._shutdown_event.wait(), timeout=recovery_interval
+                    )
+                    # Shutdown was requested
+                    self.log.info("Recovery loop exiting due to shutdown")
+                    break
+                except asyncio.TimeoutError:
+                    # Normal timeout, continue with recovery
+                    pass
 
                 if self.queue and self.running:
                     count = await self.queue.recover_stuck(timeout_minutes=15)
@@ -218,17 +274,14 @@ class Worker:
                 self.log.error(f"Error in recovery loop: {e}", exc_info=True)
 
 
-def setup_signal_handlers(worker: Worker) -> None:
+def setup_signal_handlers(worker: Worker, loop: asyncio.AbstractEventLoop) -> None:
     """Setup SIGTERM/SIGINT handlers for graceful shutdown"""
-    # Store reference to worker for signal handler
-    _worker_ref = {"worker": worker}
 
     def signal_handler(signum, frame):
         signal_name = signal.Signals(signum).name
         logger.info(f"Received {signal_name}, initiating graceful shutdown")
-        # Set running to False to stop the loop
-        if _worker_ref["worker"]:
-            _worker_ref["worker"].running = False
+        # Use thread-safe call to request shutdown
+        loop.call_soon_threadsafe(worker.request_shutdown)
 
     # Register handlers
     signal.signal(signal.SIGTERM, signal_handler)
@@ -261,21 +314,43 @@ async def main() -> None:
     # Create worker
     worker = Worker(settings)
 
+    # Get event loop for signal handlers
+    loop = asyncio.get_running_loop()
+
     # Setup signal handlers
-    setup_signal_handlers(worker)
+    setup_signal_handlers(worker, loop)
 
     try:
         # Start worker
         await worker.start()
 
-        # Run main loop and recovery in parallel
-        await asyncio.gather(
-            worker.run(),
-            worker.run_recovery(),
+        # Create tasks for main loop and recovery
+        main_task = asyncio.create_task(worker.run())
+        recovery_task = asyncio.create_task(worker.run_recovery())
+        worker._tasks = [main_task, recovery_task]
+
+        # Wait for either task to complete (or shutdown)
+        done, pending = await asyncio.wait(
+            [main_task, recovery_task], return_when=asyncio.FIRST_COMPLETED
         )
+
+        # Cancel any pending tasks
+        for task in pending:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+        # Check for exceptions in completed tasks
+        for task in done:
+            if task.exception():
+                raise task.exception()
 
     except KeyboardInterrupt:
         logger.info("Received keyboard interrupt")
+    except asyncio.CancelledError:
+        logger.info("Main task cancelled")
     except Exception as e:
         logger.error(f"Worker error: {e}", exc_info=True)
         sys.exit(1)

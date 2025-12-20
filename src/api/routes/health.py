@@ -1,13 +1,15 @@
 """Health check endpoints"""
 
 from datetime import datetime
-from fastapi import APIRouter, Depends
-from sqlalchemy.ext.asyncio import AsyncSession
+
+from fastapi import APIRouter, Depends, Request
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api.deps import get_db, get_storage
 from src.core.database import db
 from src.core.logging import get_logger
+from src.core.rate_limit import RateLimits, limiter
 from src.schemas.common import HealthResponse
 from src.services.storage import StorageClient
 
@@ -17,7 +19,9 @@ router = APIRouter(tags=["Health"])
 
 
 @router.get("/health", response_model=HealthResponse)
+@limiter.limit(RateLimits.HEALTH)
 async def health_check(
+    request: Request,
     db_session: AsyncSession = Depends(get_db),
     storage: StorageClient = Depends(get_storage),
 ):
@@ -62,12 +66,14 @@ async def health_check(
 
 
 @router.get("/health/ready")
-async def readiness_check():
+@limiter.limit(RateLimits.HEALTH)
+async def readiness_check(request: Request):
     """Kubernetes readiness probe"""
     return {"status": "ready"}
 
 
 @router.get("/health/live")
-async def liveness_check():
+@limiter.limit(RateLimits.HEALTH)
+async def liveness_check(request: Request):
     """Kubernetes liveness probe"""
     return {"status": "live"}

@@ -46,6 +46,36 @@ class StorageRepository(ABC):
         """
         pass
 
+    @abstractmethod
+    async def download_bill_pdf(self, storage_path: str) -> bytes:
+        """Download bill PDF from storage.
+
+        Args:
+            storage_path: Storage path or URL returned from upload
+
+        Returns:
+            PDF file content as bytes
+
+        Raises:
+            Exception: If download fails
+        """
+        pass
+
+    @abstractmethod
+    async def delete_bill_pdf(self, storage_path: str) -> bool:
+        """Delete bill PDF from storage.
+
+        Args:
+            storage_path: Storage path or URL returned from upload
+
+        Returns:
+            True if deleted successfully, False if not found
+
+        Raises:
+            Exception: If delete fails
+        """
+        pass
+
 
 class SupabaseStorageRepository(StorageRepository):
     """Supabase storage implementation for development/staging environments."""
@@ -153,6 +183,85 @@ class SupabaseStorageRepository(StorageRepository):
             )
             raise
 
+    async def download_bill_pdf(self, storage_path: str) -> bytes:
+        """Download bill PDF from Supabase Storage.
+
+        Args:
+            storage_path: Storage path (e.g., "uuid/2024-01.pdf")
+
+        Returns:
+            PDF file content as bytes
+
+        Raises:
+            Exception: If download fails
+        """
+        try:
+            client = self._get_client()
+
+            self.log.info(
+                "Downloading bill PDF from Supabase",
+                storage_path=storage_path,
+            )
+
+            # Download from Supabase storage
+            response = client.storage.from_(self.BUCKET_NAME).download(storage_path)
+
+            self.log.info(
+                "PDF downloaded from Supabase successfully",
+                storage_path=storage_path,
+                size_bytes=len(response),
+            )
+
+            return response
+
+        except Exception as e:
+            self.log.error(
+                "Failed to download PDF from Supabase",
+                storage_path=storage_path,
+                error=str(e),
+                exc_info=True,
+            )
+            raise
+
+    async def delete_bill_pdf(self, storage_path: str) -> bool:
+        """Delete bill PDF from Supabase Storage.
+
+        Args:
+            storage_path: Storage path (e.g., "uuid/2024-01.pdf")
+
+        Returns:
+            True if deleted successfully, False if not found
+
+        Raises:
+            Exception: If delete fails
+        """
+        try:
+            client = self._get_client()
+
+            self.log.info(
+                "Deleting bill PDF from Supabase",
+                storage_path=storage_path,
+            )
+
+            # Delete from Supabase storage
+            response = client.storage.from_(self.BUCKET_NAME).remove([storage_path])
+
+            self.log.info(
+                "PDF deleted from Supabase successfully",
+                storage_path=storage_path,
+            )
+
+            return True
+
+        except Exception as e:
+            self.log.error(
+                "Failed to delete PDF from Supabase",
+                storage_path=storage_path,
+                error=str(e),
+                exc_info=True,
+            )
+            raise
+
 
 class R2StorageRepository(StorageRepository):
     """Cloudflare R2 storage implementation for production environments."""
@@ -244,6 +353,103 @@ class R2StorageRepository(StorageRepository):
                 "Failed to upload PDF to R2",
                 consumer_id=str(consumer_id),
                 bill_month=bill_month.strftime("%Y-%m"),
+                error=str(e),
+                exc_info=True,
+            )
+            raise
+
+    async def download_bill_pdf(self, storage_path: str) -> bytes:
+        """Download bill PDF from Cloudflare R2.
+
+        Args:
+            storage_path: Storage path or URL (full URL or key)
+
+        Returns:
+            PDF file content as bytes
+
+        Raises:
+            Exception: If download fails
+        """
+        try:
+            # Extract key from URL if full URL is provided
+            if storage_path.startswith("http"):
+                # URL format: {public_url}/{file_key}
+                file_key = storage_path.replace(f"{self.public_url}/", "")
+            else:
+                file_key = storage_path
+
+            self.log.info(
+                "Downloading bill PDF from R2",
+                file_key=file_key,
+            )
+
+            # Download from R2
+            response = self.client.get_object(
+                Bucket=self.bucket_name,
+                Key=file_key,
+            )
+
+            pdf_content = response["Body"].read()
+
+            self.log.info(
+                "PDF downloaded from R2 successfully",
+                file_key=file_key,
+                size_bytes=len(pdf_content),
+            )
+
+            return pdf_content
+
+        except Exception as e:
+            self.log.error(
+                "Failed to download PDF from R2",
+                storage_path=storage_path,
+                error=str(e),
+                exc_info=True,
+            )
+            raise
+
+    async def delete_bill_pdf(self, storage_path: str) -> bool:
+        """Delete bill PDF from Cloudflare R2.
+
+        Args:
+            storage_path: Storage path or URL (full URL or key)
+
+        Returns:
+            True if deleted successfully, False if not found
+
+        Raises:
+            Exception: If delete fails
+        """
+        try:
+            # Extract key from URL if full URL is provided
+            if storage_path.startswith("http"):
+                # URL format: {public_url}/{file_key}
+                file_key = storage_path.replace(f"{self.public_url}/", "")
+            else:
+                file_key = storage_path
+
+            self.log.info(
+                "Deleting bill PDF from R2",
+                file_key=file_key,
+            )
+
+            # Delete from R2
+            self.client.delete_object(
+                Bucket=self.bucket_name,
+                Key=file_key,
+            )
+
+            self.log.info(
+                "PDF deleted from R2 successfully",
+                file_key=file_key,
+            )
+
+            return True
+
+        except Exception as e:
+            self.log.error(
+                "Failed to delete PDF from R2",
+                storage_path=storage_path,
                 error=str(e),
                 exc_info=True,
             )

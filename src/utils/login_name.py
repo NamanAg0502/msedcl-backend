@@ -2,11 +2,12 @@
 
 import random
 import string
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
 
-from src.models.tables import consumers
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from src.core.logging import get_logger
+from src.models.tables import consumers
 
 logger = get_logger(__name__)
 
@@ -118,23 +119,107 @@ async def _is_login_name_available(
         return False
 
 
-def generate_default_password() -> str:
-    """Generate a default password for new registrations.
+def generate_secure_password(length: int = 16) -> str:
+    """Generate a secure random password for new registrations.
+
+    Generates a cryptographically secure password that meets MSEDCL portal requirements:
+    - At least one uppercase letter
+    - At least one lowercase letter
+    - At least one digit
+    - At least one special character
+    - Minimum length of 12 characters
+
+    Args:
+        length: Password length (minimum 12, default 16)
 
     Returns:
-        Default password string
+        Secure random password string
     """
-    # Default password: "Msedcl@123" - can be changed as needed
-    return "Msedcl@123"
+    import secrets
+
+    if length < 12:
+        length = 12
+
+    # Character sets
+    uppercase = string.ascii_uppercase
+    lowercase = string.ascii_lowercase
+    digits = string.digits
+    special = "@#$%&*!"  # MSEDCL-compatible special characters
+
+    # Ensure at least one of each required character type
+    password_chars = [
+        secrets.choice(uppercase),
+        secrets.choice(lowercase),
+        secrets.choice(digits),
+        secrets.choice(special),
+    ]
+
+    # Fill remaining length with random characters from all sets
+    all_chars = uppercase + lowercase + digits + special
+    password_chars.extend(secrets.choice(all_chars) for _ in range(length - 4))
+
+    # Shuffle to avoid predictable positions
+    random.shuffle(password_chars)
+
+    return "".join(password_chars)
+
+
+def generate_default_password() -> str:
+    """Generate a secure password for new registrations.
+
+    Returns:
+        Secure random password string (16 characters)
+
+    Note:
+        This function now generates cryptographically secure passwords
+        instead of using a hardcoded default.
+    """
+    return generate_secure_password(16)
 
 
 def generate_mobile_number() -> str:
     """Generate a mobile number for new registrations.
 
     Returns:
-        Mobile number string (10 digits, starting with 6-9)
+        Mobile number string (10 digits)
+
+    Note:
+        Uses common Indian mobile prefixes (70xx-99xx series)
+        which are more likely to pass portal validation.
     """
-    # Generate a valid Indian mobile number (10 digits, starting with 6-9)
-    first_digit = random.choice(["6", "7", "8", "9"])
-    remaining_digits = "".join([str(random.randint(0, 9)) for _ in range(9)])
-    return f"{first_digit}{remaining_digits}"
+    # Use common mobile prefixes that are known to work
+    # These are real operator prefixes in India (Jio, Airtel, Vi, BSNL)
+    prefixes = [
+        "70",
+        "72",
+        "73",
+        "74",
+        "75",
+        "76",
+        "77",
+        "78",
+        "79",  # Jio/others
+        "80",
+        "81",
+        "82",
+        "83",
+        "84",
+        "85",
+        "86",
+        "87",
+        "88",
+        "89",  # Various
+        "90",
+        "91",
+        "92",
+        "93",
+        "94",
+        "95",
+        "96",
+        "97",
+        "98",
+        "99",  # Airtel/Vi/BSNL
+    ]
+    prefix = random.choice(prefixes)
+    remaining_digits = "".join([str(random.randint(0, 9)) for _ in range(8)])
+    return f"{prefix}{remaining_digits}"

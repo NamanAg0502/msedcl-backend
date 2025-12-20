@@ -1,6 +1,7 @@
-"""Consumer service with business logic (refactored to use ConsumerRepository)"""
+"""Consumer service with business logic."""
 
 from uuid import UUID
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.logging import get_logger
@@ -9,8 +10,8 @@ from src.repositories.consumer_repository import ConsumerRepository
 from src.schemas.consumer import ConsumerCreate, ConsumerUpdate
 from src.utils.exceptions import (
     ConsumerNotFoundError,
-    DuplicateConsumerError,
     DatabaseError,
+    DuplicateConsumerError,
 )
 
 logger = get_logger(__name__)
@@ -301,9 +302,7 @@ class ConsumerService:
                 {"login_failure_count": new_count},
             )
 
-            logger.debug(
-                f"Incremented login failure for {consumer_id}: {new_count}"
-            )
+            logger.debug(f"Incremented login failure for {consumer_id}: {new_count}")
             return new_count
 
         except ConsumerNotFoundError:

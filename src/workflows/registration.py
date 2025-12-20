@@ -1,9 +1,13 @@
 """Registration workflow: register → login → download all bills (same session)"""
 
+import asyncio
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import TYPE_CHECKING, Dict, List, Optional
 from uuid import UUID
+
+if TYPE_CHECKING:
+    from src.worker.queue import JobQueue
 
 from playwright.async_api import BrowserContext, Page
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,13 +15,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.automation.bill_templates.detector import TemplateDetector
 from src.automation.browser import BrowserManager, PageHelper
 from src.automation.captcha import CaptchaSolver
-from src.automation.otp import OTPFetcher
+from src.automation.otp_service import OTPService
 from src.automation.portal.bill_navigation import BillNavigation
 from src.automation.portal.login_automation import LoginAutomation
 from src.automation.portal.registration_automation import RegistrationAutomation
-from src.automation.session_manager import SessionManager
 from src.core.config import settings
-from src.models.enums import ConsumerStatus
+from src.models.enums import ConsumerStatus, WorkflowStage
 from src.repositories.bill_repository import BillRepository
 from src.repositories.consumer_repository import ConsumerRepository
 from src.repositories.storage_repository import get_storage_repository
@@ -55,25 +58,26 @@ class RegistrationWorkflow(BaseWorkflow):
         self,
         db: AsyncSession,
         browser_manager: BrowserManager,
-        session_manager: SessionManager,
         captcha_solver: CaptchaSolver,
-        otp_fetcher: OTPFetcher,
+        otp_service: OTPService,
+        job_id: Optional[UUID] = None,
+        queue: Optional["JobQueue"] = None,
     ):
         """Initialize registration workflow.
 
         Args:
             db: Database session
             browser_manager: Browser manager instance
-            session_manager: Session manager instance
             captcha_solver: CAPTCHA solver instance
-            otp_fetcher: OTP fetcher instance
+            otp_service: OTPService instance for OTP retrieval
+            job_id: Optional job ID for stage tracking
+            queue: Optional job queue for stage updates
         """
-        super().__init__()
+        super().__init__(job_id=job_id, queue=queue)
         self.db = db
         self.browser_manager = browser_manager
-        self.session_manager = session_manager
         self.captcha_solver = captcha_solver
-        self.otp_fetcher = otp_fetcher
+        self.otp_service = otp_service
 
         # Initialize repositories
         self.consumer_repo = ConsumerRepository(db)
@@ -81,8 +85,8 @@ class RegistrationWorkflow(BaseWorkflow):
         self.storage_repo = get_storage_repository()
 
         # Initialize automation classes
-        self.registration_automation = RegistrationAutomation(otp_fetcher)
-        self.login_automation = LoginAutomation(captcha_solver, otp_fetcher)
+        self.registration_automation = RegistrationAutomation(otp_service)
+        self.login_automation = LoginAutomation(captcha_solver, otp_service)
         self.bill_navigation = BillNavigation()
         self.template_detector = TemplateDetector()
 
@@ -186,7 +190,9 @@ class RegistrationWorkflow(BaseWorkflow):
 
             # Generate credentials
             login_name = await generate_unique_login_name(self.db, consumer_number)
-            password = settings.DEFAULT_PASSWORD
+            from src.utils.login_name import generate_secure_password
+
+            password = generate_secure_password()
 
             # Always generate a mobile number
             from src.utils.login_name import generate_mobile_number
@@ -254,6 +260,8 @@ class RegistrationWorkflow(BaseWorkflow):
         password: str,
         email: str,
         mobile_number: str,
+        max_registration_attempts: int = 3,
+        max_login_attempts: int = 3,
     ) -> Dict:
         """Execute registration steps (portal registration, login, bill download).
 
@@ -264,6 +272,8 @@ class RegistrationWorkflow(BaseWorkflow):
             password: Password
             email: Email address
             mobile_number: Mobile number for registration
+            max_registration_attempts: Maximum registration retry attempts
+            max_login_attempts: Maximum login retry attempts
 
         Returns:
             Dictionary with registration results
@@ -273,42 +283,91 @@ class RegistrationWorkflow(BaseWorkflow):
 
         context: Optional[BrowserContext] = None
         downloaded_files: List[Path] = []
+        registration_successful = False
+        login_successful = False
 
         try:
+            # Update stage: started
+            await self._update_stage(WorkflowStage.REG_STARTED.value)
+
             # STEP 2: Create browser context (used for ALL subsequent steps)
             self.log.info("Step 2: Creating browser context")
             async with self.browser_manager.new_context() as context:
                 page = await context.new_page()
 
-                # STEP 3: Portal registration
+                # Create login name generator function for collision handling
+                async def generate_new_login_name():
+                    return await generate_unique_login_name(self.db, consumer_number)
+
+                # STEP 3: Portal registration (handles login name collision internally)
                 self.log.info(
-                    "Step 3: Registering on portal", mobile_number=mobile_number
-                )
-                await self.registration_automation.navigate_to_portal(page)
-                await self.registration_automation.fill_and_submit_form(
-                    page=page,
-                    consumer_number=consumer_number,
+                    "Step 3: Registering on portal",
                     mobile_number=mobile_number,
-                    email=email,
                     login_name=login_name,
-                    password=password,
                 )
 
+                await self.registration_automation.navigate_to_portal(page)
+
+                # fill_and_submit_form handles login name collision retries internally
+                # Returns the login name that was successfully used
+                final_login_name = (
+                    await self.registration_automation.fill_and_submit_form(
+                        page=page,
+                        consumer_number=consumer_number,
+                        mobile_number=mobile_number,
+                        email=email,
+                        login_name=login_name,
+                        password=password,
+                        login_name_generator=generate_new_login_name,
+                        max_login_retries=max_registration_attempts,
+                    )
+                )
+
+                registration_successful = True
+                # Update consumer with the login name that worked
                 await self.consumer_repo.update(
-                    consumer_id, {"status": ConsumerStatus.ACTIVE}
+                    consumer_id,
+                    {
+                        "status": ConsumerStatus.ACTIVE,
+                        "login_name": final_login_name,
+                    },
                 )
-                self.log.info("Portal registration complete")
-
-                # STEP 4: Login (SAME PAGE, SAME SESSION!)
-                self.log.info("Step 4: Logging in to portal")
-                await self._execute_login_with_retries(page, login_name, password)
-
-                # Save session for future use
-                await self.session_manager.save_session(consumer_id, context)
-                await self.consumer_repo.update(
-                    consumer_id, {"status": ConsumerStatus.ACTIVE}
+                await self._update_stage(WorkflowStage.REG_PORTAL_REGISTERED.value)
+                self.log.info(
+                    "Portal registration complete", login_name=final_login_name
                 )
-                self.log.info("Login complete, session saved")
+
+                # STEP 4: Login (SAME PAGE, SAME SESSION!) with retry
+                for login_attempt in range(1, max_login_attempts + 1):
+                    self.log.info(
+                        f"Step 4: Logging in to portal (attempt {login_attempt}/{max_login_attempts})"
+                    )
+                    try:
+                        await self._execute_login_with_retries(
+                            page, final_login_name, password
+                        )
+                        login_successful = True
+                        await self.consumer_repo.update(
+                            consumer_id, {"status": ConsumerStatus.ACTIVE}
+                        )
+                        await self._update_stage(
+                            WorkflowStage.REG_LOGIN_COMPLETED.value
+                        )
+                        self.log.info("Login complete")
+                        break
+                    except Exception as e:
+                        self.log.error(
+                            f"Login attempt {login_attempt} failed: {str(e)}"
+                        )
+                        if login_attempt >= max_login_attempts:
+                            raise LoginException(
+                                f"Login failed after {max_login_attempts} attempts: {str(e)}"
+                            )
+                        # Wait before retry
+                        await asyncio.sleep(2)
+
+                if not login_successful:
+                    raise LoginException("Login failed after all attempts")
 
                 # STEP 5: Download ALL bills
                 self.log.info("Step 5: Downloading bills")
@@ -316,6 +375,7 @@ class RegistrationWorkflow(BaseWorkflow):
                     page=page,
                     consumer_number=consumer_number,
                 )
+                await self._update_stage(WorkflowStage.REG_BILLS_DOWNLOADED.value)
                 self.log.info(f"Downloaded {len(downloaded_files)} bills")
 
             # STEP 6: Upload to storage and create DB records
@@ -324,6 +384,7 @@ class RegistrationWorkflow(BaseWorkflow):
                 consumer_id=consumer_id,
                 downloaded_files=downloaded_files,
             )
+            await self._update_stage(WorkflowStage.REG_BILLS_UPLOADED.value)
 
             # STEP 7: Update last_bill_date
             if bills_created:
@@ -333,6 +394,7 @@ class RegistrationWorkflow(BaseWorkflow):
                         consumer_id, {"last_bill_date": latest_bill.bill_date}
                     )
 
+            await self._update_stage(WorkflowStage.REG_COMPLETED.value)
             self._log_workflow_complete(
                 "Registration",
                 consumer_id=str(consumer_id),
@@ -397,14 +459,14 @@ class RegistrationWorkflow(BaseWorkflow):
         await self.login_automation.fill_credentials(page, login_name, password)
 
         # CAPTCHA retry loop
-        otp_timestamp = None
         for captcha_attempt in range(1, max_captcha_attempts + 1):
             self.log.info(f"CAPTCHA attempt {captcha_attempt}/{max_captcha_attempts}")
 
             try:
                 captcha_solution = await self.login_automation.solve_captcha(page)
-                otp_generated, otp_timestamp = await self.login_automation.generate_otp(
-                    page, captcha_solution
+                # generate_otp connects to IMAP and marks watermark internally
+                otp_generated = await self.login_automation.generate_otp(
+                    page, captcha_solution, email=settings.GMAIL_ACCOUNT
                 )
 
                 if otp_generated:
@@ -421,10 +483,8 @@ class RegistrationWorkflow(BaseWorkflow):
                     raise
                 self.log.warning(f"CAPTCHA error: {e}, retrying")
 
-        # Fetch OTP from email (use timestamp from when OTP was generated)
-        otp = await self.login_automation.fetch_otp(
-            settings.GMAIL_ACCOUNT, timestamp=otp_timestamp
-        )
+        # Fetch OTP using IMAP IDLE (uses watermark from generate_otp)
+        otp = await self.login_automation.fetch_otp(settings.GMAIL_ACCOUNT)
 
         # OTP retry loop
         for otp_attempt in range(1, max_otp_attempts + 1):
@@ -440,10 +500,9 @@ class RegistrationWorkflow(BaseWorkflow):
                 if otp_attempt >= max_otp_attempts:
                     raise LoginException("OTP validation failed after all retries")
 
-                # Fetch new OTP for next attempt (use same timestamp - same OTP email)
-                otp = await self.login_automation.fetch_otp(
-                    settings.GMAIL_ACCOUNT, timestamp=otp_timestamp
-                )
+                # For retry, we'd need to regenerate OTP (not supported in current flow)
+                # The same OTP should work if we're just retrying submission
+                self.log.info("Retrying with same OTP")
 
         raise LoginException("Login failed after all retries")
 
@@ -451,12 +510,14 @@ class RegistrationWorkflow(BaseWorkflow):
         self,
         page: Page,
         consumer_number: str,
+        max_bill_retry_attempts: int = 3,
     ) -> List[Path]:
         """Download all bills for consumer.
 
         Args:
             page: Logged-in Playwright Page instance
             consumer_number: Consumer number for filename
+            max_bill_retry_attempts: Maximum retry attempts per bill
 
         Returns:
             List of paths to downloaded PDF files
@@ -486,20 +547,36 @@ class RegistrationWorkflow(BaseWorkflow):
                     )
                     continue
 
-                try:
-                    filepath = await self._download_single_bill(
-                        page_helper=page_helper,
-                        bill=bill,
-                        consumer_number=consumer_number,
+                # Retry individual bill download
+                bill_downloaded = False
+                for attempt in range(1, max_bill_retry_attempts + 1):
+                    try:
+                        filepath = await self._download_single_bill(
+                            page_helper=page_helper,
+                            bill=bill,
+                            consumer_number=consumer_number,
+                        )
+                        downloaded.append(filepath)
+                        self.log.info(f"Downloaded bill: {bill['bill_month']}")
+                        bill_downloaded = True
+                        break
+                    except Exception as e:
+                        self.log.error(
+                            f"Failed to download bill {bill['bill_month']} (attempt {attempt}/{max_bill_retry_attempts})",
+                            error=str(e),
+                        )
+                        if attempt < max_bill_retry_attempts:
+                            # Wait before retry
+                            await asyncio.sleep(2)
+                        else:
+                            self.log.error(
+                                f"Bill {bill['bill_month']} failed after {max_bill_retry_attempts} attempts"
+                            )
+
+                if not bill_downloaded:
+                    self.log.warning(
+                        f"Skipping bill {bill['bill_month']} after {max_bill_retry_attempts} failed attempts"
                     )
-                    downloaded.append(filepath)
-                    self.log.info(f"Downloaded bill: {bill['bill_month']}")
-                except Exception as e:
-                    self.log.error(
-                        f"Failed to download bill {bill['bill_month']}",
-                        error=str(e),
-                    )
-                    # Continue to next bill (don't abort)
 
             return downloaded
 

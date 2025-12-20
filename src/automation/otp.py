@@ -4,14 +4,15 @@ import asyncio
 import re
 import time
 from datetime import datetime, timedelta
-from typing import Optional
+from typing import Optional, Set
 
 import structlog
 from bs4 import BeautifulSoup
-from imap_tools.query import AND
-from imap_tools.mailbox import MailBox
 from imap_tools.errors import MailboxLogoutError
+from imap_tools.mailbox import MailBox
+from imap_tools.query import AND
 
+from src.automation.email_pool import EmailCredential, get_email_pool
 from src.core.config import Settings
 from src.utils.exceptions import OTPError
 
@@ -34,12 +35,9 @@ class OTPEmailParser:
         """Extract text from HTML email body"""
         try:
             soup = BeautifulSoup(html, "html.parser")
-            # Remove script and style elements
             for script in soup(["script", "style"]):
                 script.decompose()
-            # Get text
             text = soup.get_text()
-            # Clean up whitespace
             lines = (line.strip() for line in text.splitlines())
             chunks = (phrase.strip() for line in lines for phrase in line.split("  "))
             text = " ".join(chunk for chunk in chunks if chunk)
@@ -67,7 +65,7 @@ class OTPEmailParser:
         if match:
             return match.group(1)
 
-        # Pattern 3: 4-7 digit number in isolation (surrounded by whitespace or punctuation)
+        # Pattern 3: 4-7 digit number in isolation
         pattern3 = r"(?:^|\s|>|:)(\d{4,7})(?:\s|<|$|\.|,|;|!)"
         match = re.search(pattern3, text)
         if match:
@@ -83,11 +81,7 @@ class OTPEmailParser:
 
     @staticmethod
     def validate_otp(otp: str) -> bool:
-        """
-        Validate OTP format.
-        - Must be 4-7 digits
-        - All numeric
-        """
+        """Validate OTP format: 4-7 digits, all numeric."""
         if not otp:
             return False
         if len(otp) < 4 or len(otp) > 7:
@@ -98,25 +92,12 @@ class OTPEmailParser:
 
     @staticmethod
     def get_email_body(msg) -> str:
-        """
-        Extract plain text body from email message.
-        Handles both multipart and plain text emails.
-
-        Args:
-            msg: Email message object from imap_tools
-
-        Returns:
-            Email body as string
-        """
+        """Extract plain text body from email message."""
         body = ""
-
-        # Try to get plain text first
         if msg.text:
             body = msg.text
-        # Fallback to HTML
         elif msg.html:
             body = OTPEmailParser.parse_html_body(msg.html)
-
         return body
 
 
@@ -128,18 +109,54 @@ class OTPEmailParser:
 class OTPFetcher:
     """
     Fetches OTP from Gmail via IMAP using imap_tools.
-    Polls inbox for MSEDCL OTP emails.
+
+    Best practices (Dec 2025):
+    - Use message UID tracking to avoid reprocessing same emails
+    - Simple subject-based filtering (no complex timestamp math)
+    - Mark emails as read after successful OTP extraction
+    - Configurable timeout and retry logic
     """
+
+    # Track processed email UIDs to avoid duplicates across attempts
+    _processed_uids: Set[str] = set()
 
     def __init__(self, settings: Settings):
         self.settings = settings
         self.log = structlog.get_logger(__name__)
+        self._email_pool = get_email_pool()
 
-        # Validate required settings
-        if not settings.GMAIL_ACCOUNT:
-            raise OTPError("GMAIL_ACCOUNT is required")
-        if not settings.GMAIL_APP_PASSWORD:
-            raise OTPError("GMAIL_APP_PASSWORD is required")
+        if self._email_pool.is_empty and not settings.GMAIL_ACCOUNT:
+            self.log.warning(
+                "No email credentials configured. Set EMAIL_POOL or GMAIL_ACCOUNT/GMAIL_APP_PASSWORD"
+            )
+
+    def get_next_email(self) -> str:
+        """Get next email from pool for OTP registration (round-robin)."""
+        credential = self._email_pool.get_next()
+        if credential:
+            return credential.email
+        return self.settings.GMAIL_ACCOUNT
+
+    def _get_credentials(self, email: Optional[str] = None) -> EmailCredential:
+        """Get credentials for a specific email or from pool."""
+        if email:
+            credential = self._email_pool.get_by_email(email)
+            if credential:
+                return credential
+
+        credential = self._email_pool.get_next()
+        if credential:
+            return credential
+
+        return EmailCredential(
+            email=self.settings.GMAIL_ACCOUNT,
+            app_password=self.settings.GMAIL_APP_PASSWORD,
+        )
+
+    def clear_processed_uids(self) -> None:
+        """Clear the processed UIDs cache. Call before starting a new registration flow."""
+        self._processed_uids.clear()
+        self.log.debug("Cleared processed email UIDs cache")
 
     async def fetch_otp(
         self,
@@ -147,49 +164,39 @@ class OTPFetcher:
         timeout_seconds: int = 90,
         poll_interval: int = 5,
         after_timestamp: Optional[float] = None,
+        subject_filter: str = "Registration",
     ) -> str:
         """
         Fetch OTP for target email address using IMAP polling.
 
         Args:
             target_email: The email address OTP was sent to
-            timeout_seconds: Max time to wait for OTP
-            poll_interval: Seconds between IMAP checks
-            after_timestamp: Only fetch emails received after this Unix timestamp (optional)
+            timeout_seconds: Max time to wait for OTP (default 90s)
+            poll_interval: Seconds between IMAP checks (default 5s)
+            after_timestamp: Only fetch emails after this Unix timestamp (optional)
+            subject_filter: Filter emails by subject containing this text
 
-        Flow:
-        1. Connect to Gmail IMAP
-        2. Poll inbox periodically for new OTP emails
-        3. Extract OTP from email body
-        4. Return OTP string
+        Returns:
+            OTP string
 
-        Raises: OTPError on timeout or extraction failure
+        Raises:
+            OTPError: On timeout or extraction failure
         """
-
-        start_time = datetime.now() - timedelta(seconds=15)
-
-        # Use provided timestamp or default to 5 minutes ago
-        if after_timestamp:
-            since_time = datetime.fromtimestamp(after_timestamp)
-            self.log.info(
-                "Using exact timestamp filtering",
-                after_timestamp=after_timestamp,
-                since_time=since_time.isoformat(),
-            )
-        else:
-            since_time = start_time - timedelta(minutes=5)  # Look back 5 minutes
-            self.log.debug("Using default 5-minute lookback window")
+        self.log.info(
+            "Fetching OTP from email",
+            email=target_email,
+            timeout=timeout_seconds,
+            subject_filter=subject_filter,
+        )
 
         try:
-            # Use polling to fetch OTP
-            self.log.info("Using IMAP polling for OTP detection")
             otp = await asyncio.to_thread(
                 self._fetch_otp_sync,
                 target_email,
-                since_time,
                 timeout_seconds,
                 poll_interval,
                 after_timestamp,
+                subject_filter,
             )
             return otp
 
@@ -202,81 +209,121 @@ class OTPFetcher:
     def _fetch_otp_sync(
         self,
         target_email: str,
-        since_time: datetime,
         timeout_seconds: int,
         poll_interval: int,
         after_timestamp: Optional[float],
+        subject_filter: str,
     ) -> str:
         """
-        Synchronous OTP fetching implementation.
-        Uses imap_tools for reliable IMAP operations.
+        Synchronous OTP fetching with UID-based deduplication.
 
-        Args:
-            target_email: Target email address
-            since_time: Minimum date to search from
-            timeout_seconds: Max time to wait
-            poll_interval: Seconds between polls
-            after_timestamp: Unix timestamp for filtering
-
-        Returns:
-            OTP string
-
-        Raises: OTPError on timeout
+        Strategy:
+        1. Search for unread emails from MSEDCL sender
+        2. Filter by subject containing subject_filter text
+        3. Skip already-processed UIDs
+        4. Extract OTP from newest matching email
+        5. Mark email as read after successful extraction
         """
         start_time = time.time()
         end_time = start_time + timeout_seconds
         attempt = 0
+
+        credential = self._get_credentials(target_email)
+
+        # Calculate search date (look back 10 minutes max)
+        search_since = datetime.now() - timedelta(minutes=10)
 
         while time.time() < end_time:
             attempt += 1
             mailbox = None
 
             try:
-                self.log.debug(f"IMAP attempt #{attempt}")
+                self.log.debug(f"IMAP attempt #{attempt}", email=credential.email)
 
-                # Connect to Gmail IMAP
                 mailbox = MailBox(self.settings.GMAIL_IMAP_HOST).login(
-                    self.settings.GMAIL_ACCOUNT, self.settings.GMAIL_APP_PASSWORD
+                    credential.email, credential.app_password
                 )
 
-                # Search for unread emails from MSEDCL since the specified date
+                # Search for unread emails from MSEDCL
                 search_criteria = AND(
                     seen=False,
-                    date_gte=since_time.date(),
+                    date_gte=search_since.date(),
                     from_="wsshelpdesk@mahadiscom.in",
                 )
 
-                self.log.debug(
-                    "Searching for OTP emails from wsshelpdesk@mahadiscom.in",
-                    since_date=since_time.date().isoformat(),
-                )
-
-                # Fetch emails (newest first by default)
                 messages = list(mailbox.fetch(search_criteria, mark_seen=False))
 
                 if not messages:
-                    self.log.debug("No unread emails found, retrying...")
+                    self.log.debug("No unread emails found, waiting...")
                     mailbox.logout()
                     time.sleep(poll_interval)
                     continue
 
-                self.log.debug(f"Found {len(messages)} unread emails, checking...")
+                self.log.debug(f"Found {len(messages)} unread emails")
 
-                # Process emails in reverse order (newest first)
+                # Process newest first (reversed)
                 for msg in reversed(messages):
-                    otp = self._extract_otp_from_email(
-                        msg, target_email, after_timestamp
-                    )
+                    # Skip already processed emails (by UID)
+                    msg_uid = str(msg.uid)
+                    if msg_uid in self._processed_uids:
+                        self.log.debug(
+                            f"Skipping already processed email UID={msg_uid}"
+                        )
+                        continue
+
+                    # Filter by subject
+                    if (
+                        subject_filter
+                        and subject_filter.lower() not in msg.subject.lower()
+                    ):
+                        self.log.debug(
+                            f"Skipping email - subject doesn't match filter",
+                            subject=msg.subject,
+                            filter=subject_filter,
+                        )
+                        continue
+
+                    # Optional: filter by timestamp
+                    if after_timestamp and msg.date:
+                        email_ts = msg.date.timestamp()
+                        # Use 5-second buffer for email delivery delays
+                        if email_ts < (after_timestamp - 5):
+                            self.log.debug(
+                                "Skipping old email",
+                                email_ts=email_ts,
+                                cutoff=after_timestamp - 5,
+                            )
+                            continue
+
+                    # Try to extract OTP
+                    otp = self._extract_otp_from_email(msg)
+
                     if otp:
+                        # Mark as processed
+                        self._processed_uids.add(msg_uid)
+
+                        # Mark email as read using flag method
+                        try:
+                            from imap_tools import MailMessageFlags
+
+                            mailbox.flag(msg.uid, MailMessageFlags.SEEN, True)
+                            self.log.debug(f"Marked email as read UID={msg_uid}")
+                        except Exception as e:
+                            self.log.debug(f"Could not mark email as read: {e}")
+
                         self.log.info(
                             "OTP extracted successfully",
                             otp=otp,
-                            sender=msg.from_,
+                            subject=msg.subject,
+                            uid=msg_uid,
                         )
                         mailbox.logout()
                         return otp
+                    else:
+                        # Mark as processed even if no OTP (avoid re-checking)
+                        self._processed_uids.add(msg_uid)
 
-                self.log.debug("No OTP found in batch, retrying...")
+                self.log.debug("No OTP found in batch, waiting...")
                 mailbox.logout()
                 time.sleep(poll_interval)
 
@@ -285,7 +332,6 @@ class OTPFetcher:
                     "Error during IMAP operation",
                     attempt=attempt,
                     error=str(e),
-                    exc_info=True,
                 )
                 if mailbox:
                     try:
@@ -294,90 +340,37 @@ class OTPFetcher:
                         pass
                 time.sleep(poll_interval)
 
-        self.log.warning(
-            f"OTP not found after {attempt} attempts in {timeout_seconds}s"
-        )
+        self.log.error(f"OTP not found after {attempt} attempts in {timeout_seconds}s")
         raise OTPError(f"Timeout waiting for OTP email after {timeout_seconds} seconds")
 
-    def _extract_otp_from_email(
-        self,
-        msg,
-        target_email: str,
-        after_timestamp: Optional[float] = None,
-    ) -> Optional[str]:
-        """
-        Extract OTP from a single email message.
-
-        Args:
-            msg: Email message object from imap_tools
-            target_email: Expected recipient email
-            after_timestamp: Only return OTP if email is after this Unix timestamp
-
-        Returns:
-            OTP string or None if not found
-        """
+    def _extract_otp_from_email(self, msg) -> Optional[str]:
+        """Extract OTP from a single email message."""
         try:
-            sender = msg.from_
-            subject = msg.subject
-
             self.log.debug(
                 "Processing email",
-                sender=sender,
-                subject=subject,
+                sender=msg.from_,
+                subject=msg.subject,
                 date=msg.date.isoformat() if msg.date else None,
+                uid=msg.uid,
             )
 
-            # Apply timestamp filtering if specified
-            if after_timestamp and msg.date:
-                email_timestamp = msg.date.timestamp()
-
-                # Add 2-second buffer to account for timestamp precision differences
-                # (email timestamps are often rounded to seconds, while our cutoff has milliseconds)
-                buffer_seconds = 2
-                adjusted_cutoff = after_timestamp - buffer_seconds
-
-                # Skip emails that are older than the cutoff timestamp (with buffer)
-                if email_timestamp < adjusted_cutoff:
-                    self.log.debug(
-                        "Skipping old email",
-                        email_timestamp=email_timestamp,
-                        after_timestamp=after_timestamp,
-                        adjusted_cutoff=adjusted_cutoff,
-                        difference_seconds=after_timestamp - email_timestamp,
-                    )
-                    return None
-
-            # Extract email body
             body = OTPEmailParser.get_email_body(msg)
-
             if not body:
                 self.log.debug("No email body content found")
                 return None
 
-            # Extract OTP
             otp = OTPEmailParser.find_otp_in_text(body)
 
-            if otp:
-                # Validate OTP format
-                if OTPEmailParser.validate_otp(otp):
-                    self.log.debug(
-                        "OTP extracted and validated",
-                        otp=otp,
-                        sender=sender,
-                        subject=subject,
-                    )
-                    return otp
-                else:
-                    self.log.warning("Extracted OTP failed validation", otp=otp)
-                    return None
+            if otp and OTPEmailParser.validate_otp(otp):
+                self.log.debug("OTP extracted and validated", otp=otp)
+                return otp
+            elif otp:
+                self.log.warning("Extracted OTP failed validation", otp=otp)
             else:
                 self.log.debug("No OTP pattern found in email body")
-                return None
+
+            return None
 
         except Exception as e:
-            self.log.warning(
-                "Error processing email",
-                error=str(e),
-                exc_info=True,
-            )
+            self.log.warning("Error processing email", error=str(e))
             return None

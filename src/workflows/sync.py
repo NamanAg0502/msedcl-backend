@@ -2,8 +2,11 @@
 
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import TYPE_CHECKING, Dict, List, Optional
 from uuid import UUID
+
+if TYPE_CHECKING:
+    from src.worker.queue import JobQueue
 
 from playwright.async_api import BrowserContext, Page
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,11 +14,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.automation.bill_templates.detector import TemplateDetector
 from src.automation.browser import BrowserManager, PageHelper
 from src.automation.captcha import CaptchaSolver
-from src.automation.otp import OTPFetcher
+from src.automation.otp_service import OTPService
 from src.automation.portal.bill_navigation import BillNavigation
 from src.automation.portal.login_automation import LoginAutomation
-from src.automation.session_manager import SessionManager
 from src.core.config import settings
+from src.models.enums import WorkflowStage
 from src.repositories.bill_repository import BillRepository
 from src.repositories.consumer_repository import ConsumerRepository
 from src.repositories.storage_repository import get_storage_repository
@@ -39,40 +42,36 @@ class SyncWorkflow(BaseWorkflow):
     1. Check if sync is due (37-day cycle)
     2. Login to portal
     3. Navigate to bill dashboard
-    4. Download LATEST bill only (first row)
+    4. Download latest bill only (first row)
     5. Upload PDF to storage
     6. Create bill record
     7. Update consumer.last_bill_date and last_sync_at
-
-    Optimizations:
-    - Checks sync cycle BEFORE login (saves resources)
-    - Downloads only first bill (not all)
-    - Skips if bill already exists in DB
     """
 
     def __init__(
         self,
         db: AsyncSession,
         browser_manager: BrowserManager,
-        session_manager: SessionManager,
         captcha_solver: CaptchaSolver,
-        otp_fetcher: OTPFetcher,
+        otp_service: OTPService,
+        job_id: Optional[UUID] = None,
+        queue: Optional["JobQueue"] = None,
     ):
         """Initialize sync workflow.
 
         Args:
             db: Database session
             browser_manager: Browser manager instance
-            session_manager: Session manager instance
             captcha_solver: CAPTCHA solver instance
-            otp_fetcher: OTP fetcher instance
+            otp_service: OTPService instance for IMAP IDLE-based OTP retrieval
+            job_id: Optional job ID for stage tracking
+            queue: Optional job queue for stage updates
         """
-        super().__init__()
+        super().__init__(job_id=job_id, queue=queue)
         self.db = db
         self.browser_manager = browser_manager
-        self.session_manager = session_manager
         self.captcha_solver = captcha_solver
-        self.otp_fetcher = otp_fetcher
+        self.otp_service = otp_service
 
         # Initialize repositories
         self.consumer_repo = ConsumerRepository(db)
@@ -80,7 +79,7 @@ class SyncWorkflow(BaseWorkflow):
         self.storage_repo = get_storage_repository()
 
         # Initialize automation classes
-        self.login_automation = LoginAutomation(captcha_solver, otp_fetcher)
+        self.login_automation = LoginAutomation(captcha_solver, otp_service)
         self.bill_navigation = BillNavigation()
         self.template_detector = TemplateDetector()
 
@@ -113,6 +112,9 @@ class SyncWorkflow(BaseWorkflow):
         downloaded_files: List[Path] = []
 
         try:
+            # Update stage: started
+            await self._update_stage(WorkflowStage.SYNC_STARTED.value)
+
             # STEP 1: Check if sync is due
             self.log.info("Step 1: Checking if sync is due")
 
@@ -127,6 +129,7 @@ class SyncWorkflow(BaseWorkflow):
                 )
                 # Update last_sync_at even though we skipped
                 await self._update_last_sync(consumer_id)
+                await self._update_stage(WorkflowStage.SYNC_SKIPPED.value)
 
                 return {
                     "success": True,
@@ -136,6 +139,8 @@ class SyncWorkflow(BaseWorkflow):
                     "skipped": True,
                     "reason": "Too early for new bill",
                 }
+
+            await self._update_stage(WorkflowStage.SYNC_CHECK_PASSED.value)
 
             # STEP 2: Login to portal
             self.log.info("Step 2: Logging in to portal")
@@ -147,10 +152,8 @@ class SyncWorkflow(BaseWorkflow):
                     login_name=consumer.login_name,
                     password=consumer.password_encrypted,
                 )
-
-                # Save/update session
-                await self.session_manager.save_session(consumer_id, context)
-                self.log.info("Login successful, session saved")
+                await self._update_stage(WorkflowStage.SYNC_LOGIN_COMPLETED.value)
+                self.log.info("Login successful")
 
                 # STEP 3: Navigate to bills
                 self.log.info("Step 3: Navigating to bill dashboard")
@@ -208,7 +211,10 @@ class SyncWorkflow(BaseWorkflow):
                     }
 
                 # STEP 5: Download latest bill
-                self.log.info("Step 5: Downloading latest bill", bill_month=latest_bill["bill_month"])
+                self.log.info(
+                    "Step 5: Downloading latest bill",
+                    bill_month=latest_bill["bill_month"],
+                )
                 page_helper = PageHelper(page, self.log)
 
                 filepath = await self._download_single_bill(
@@ -217,6 +223,7 @@ class SyncWorkflow(BaseWorkflow):
                     consumer_number=consumer.msedcl_consumer_id,
                 )
                 downloaded_files.append(filepath)
+                await self._update_stage(WorkflowStage.SYNC_BILL_DOWNLOADED.value)
 
             # STEP 6: Upload to storage and create DB record
             self.log.info("Step 6: Uploading bill to storage")
@@ -224,6 +231,10 @@ class SyncWorkflow(BaseWorkflow):
                 consumer_id=consumer_id,
                 filepath=filepath,
             )
+            await self._update_stage(WorkflowStage.SYNC_BILL_UPLOADED.value)
+
+            # STEP 6.5: Enforce 12-bill rolling window (delete oldest PDFs from storage)
+            await self._enforce_storage_rolling_window(consumer_id, max_bills=12)
 
             # STEP 7: Update consumer last_bill_date
             await self.consumer_repo.update(
@@ -231,9 +242,10 @@ class SyncWorkflow(BaseWorkflow):
                 {
                     "last_bill_date": bill_date,
                     "last_sync_at": datetime.utcnow(),
-                }
+                },
             )
 
+            await self._update_stage(WorkflowStage.SYNC_COMPLETED.value)
             self._log_workflow_complete(
                 "Sync",
                 consumer_id=str(consumer_id),
@@ -302,8 +314,7 @@ class SyncWorkflow(BaseWorkflow):
             consumer_id: Consumer UUID
         """
         await self.consumer_repo.update(
-            consumer_id,
-            {"last_sync_at": datetime.utcnow()}
+            consumer_id, {"last_sync_at": datetime.utcnow()}
         )
 
     async def _execute_login_with_retries(
@@ -311,33 +322,39 @@ class SyncWorkflow(BaseWorkflow):
         page: Page,
         login_name: str,
         password: str,
+        email: str = None,
         max_captcha_attempts: int = 3,
         max_otp_attempts: int = 3,
     ) -> None:
         """Execute login with CAPTCHA and OTP retries.
 
+        Uses OTPService with IMAP IDLE for OTP retrieval.
+
         Args:
             page: Playwright Page instance
             login_name: Login username
             password: Password
+            email: Email address for OTP (defaults to settings.GMAIL_ACCOUNT)
             max_captcha_attempts: Maximum CAPTCHA retry attempts
             max_otp_attempts: Maximum OTP retry attempts
 
         Raises:
             LoginException: If login fails after all retries
         """
+        email = email or settings.GMAIL_ACCOUNT
+
         await self.login_automation.navigate_to_portal(page)
         await self.login_automation.fill_credentials(page, login_name, password)
 
         # CAPTCHA retry loop
-        otp_timestamp = None
         for captcha_attempt in range(1, max_captcha_attempts + 1):
             self.log.info(f"CAPTCHA attempt {captcha_attempt}/{max_captcha_attempts}")
 
             try:
                 captcha_solution = await self.login_automation.solve_captcha(page)
-                otp_generated, otp_timestamp = await self.login_automation.generate_otp(
-                    page, captcha_solution
+                # generate_otp now connects to IMAP and marks watermark internally
+                otp_generated = await self.login_automation.generate_otp(
+                    page, captcha_solution, email
                 )
 
                 if otp_generated:
@@ -346,14 +363,16 @@ class SyncWorkflow(BaseWorkflow):
                 else:
                     self.log.warning("Invalid CAPTCHA, retrying")
                     if captcha_attempt >= max_captcha_attempts:
-                        raise LoginException("CAPTCHA validation failed after all retries")
+                        raise LoginException(
+                            "CAPTCHA validation failed after all retries"
+                        )
             except Exception as e:
                 if captcha_attempt >= max_captcha_attempts:
                     raise
                 self.log.warning(f"CAPTCHA error: {e}, retrying")
 
-        # Fetch OTP from email (use timestamp from when OTP was generated)
-        otp = await self.login_automation.fetch_otp(settings.GMAIL_ACCOUNT, timestamp=otp_timestamp)
+        # Fetch OTP from email using IMAP IDLE (watermark already set)
+        otp = await self.login_automation.fetch_otp(email)
 
         # OTP retry loop
         for otp_attempt in range(1, max_otp_attempts + 1):
@@ -369,8 +388,8 @@ class SyncWorkflow(BaseWorkflow):
                 if otp_attempt >= max_otp_attempts:
                     raise LoginException("OTP validation failed after all retries")
 
-                # Fetch new OTP for next attempt (use same timestamp - same OTP email)
-                otp = await self.login_automation.fetch_otp(settings.GMAIL_ACCOUNT, timestamp=otp_timestamp)
+                # For retry, re-fetch the same OTP (already in inbox)
+                otp = await self.login_automation.fetch_otp(email)
 
         raise LoginException("Login failed after all retries")
 
@@ -462,23 +481,33 @@ class SyncWorkflow(BaseWorkflow):
             )
 
             # Create bill record
-            bill = await self.bill_repo.create({
-                "consumer_id": consumer_id,
-                "bill_number": f"{consumer_id}_{bill_month.strftime('%Y%m')}",
-                "bill_date": bill_month,
-                "due_date": bill_month,  # Simplified - parse from bill metadata later
-                "billing_period_start": bill_month,
-                "billing_period_end": bill_month,
-                "energy_charges": 0,
-                "fixed_charges": 0,
-                "taxes": 0,
-                "total_amount": 0,
-                "pdf_url": storage_path,
-                "pdf_size": len(pdf_content),
-                "status": "downloaded",
-            })
-
+            bill = await self.bill_repo.create(
+                {
+                    "consumer_id": consumer_id,
+                    "bill_number": f"{consumer_id}_{bill_month.strftime('%Y%m')}",
+                    "bill_date": bill_month,
+                    "due_date": bill_month,  # Simplified - parse from bill metadata later
+                    "billing_period_start": bill_month,
+                    "billing_period_end": bill_month,
+                    "energy_charges": 0,
+                    "fixed_charges": 0,
+                    "taxes": 0,
+                    "total_amount": 0,
+                    "pdf_url": storage_path,
+                    "pdf_size": len(pdf_content),
+                    "status": "downloaded",
+                }
+            )
             self.log.info(f"Bill saved: {bill.bill_number}")
+
+            # Create parsing job for the new bill
+            parsing_job_id = await self._create_parsing_job(consumer_id, bill.id)
+            if parsing_job_id:
+                self.log.info(
+                    f"Created parsing job {parsing_job_id} for bill {bill.id}",
+                    bill_id=str(bill.id),
+                    parsing_job_id=str(parsing_job_id),
+                )
 
             # Delete local file after successful upload
             filepath.unlink()
@@ -491,6 +520,54 @@ class SyncWorkflow(BaseWorkflow):
                 error=str(e),
                 exc_info=True,
             )
+            return None
+
+    async def _create_parsing_job(
+        self,
+        consumer_id: UUID,
+        bill_id: UUID,
+    ) -> Optional[UUID]:
+        """Create a parsing job for a newly uploaded bill.
+
+        Args:
+            consumer_id: Consumer UUID
+            bill_id: Bill UUID
+
+        Returns:
+            Created job UUID or None if creation failed
+        """
+        from uuid import uuid4
+
+        from sqlalchemy import insert
+
+        from src.models.enums import JobStatus, JobType
+        from src.models.tables import jobs
+
+        try:
+            job_id = uuid4()
+
+            insert_stmt = insert(jobs).values(
+                id=job_id,
+                type=JobType.PARSING.value,
+                consumer_id=consumer_id,
+                bill_id=bill_id,
+                status=JobStatus.PENDING.value,
+                priority=1,
+                attempt=0,
+            )
+
+            await self.db.execute(insert_stmt)
+            await self.db.commit()
+
+            return job_id
+
+        except Exception as e:
+            self.log.error(
+                "Failed to create parsing job",
+                bill_id=str(bill_id),
+                error=str(e),
+            )
+            await self.db.rollback()
             return None
 
     async def _cleanup(
@@ -516,3 +593,76 @@ class SyncWorkflow(BaseWorkflow):
                     filepath.unlink()
             except Exception as e:
                 self.log.warning(f"Failed to delete file {filepath}: {e}")
+
+    async def _enforce_storage_rolling_window(
+        self,
+        consumer_id: UUID,
+        max_bills: int = 12,
+    ) -> int:
+        """Enforce rolling window by deleting oldest PDFs from storage.
+
+        Keeps only the most recent `max_bills` PDFs in storage.
+        Bill records are kept in database (only storage_path is cleared).
+
+        Args:
+            consumer_id: Consumer UUID
+            max_bills: Maximum number of PDFs to keep in storage (default: 12)
+
+        Returns:
+            Number of PDFs deleted from storage
+        """
+        try:
+            # Get bills older than the most recent max_bills that still have storage
+            bills_to_cleanup = await self.bill_repo.get_oldest_with_storage(
+                consumer_id, skip_count=max_bills
+            )
+
+            if not bills_to_cleanup:
+                self.log.debug(
+                    "No bills to cleanup for rolling window",
+                    consumer_id=str(consumer_id),
+                    max_bills=max_bills,
+                )
+                return 0
+
+            deleted_count = 0
+            for bill in bills_to_cleanup:
+                try:
+                    # Delete PDF from storage
+                    if bill.storage_path:
+                        await self.storage_repo.delete_bill_pdf(bill.storage_path)
+
+                        # Clear storage path in database (keep bill record)
+                        await self.bill_repo.clear_storage_path(bill.id)
+
+                        deleted_count += 1
+                        self.log.info(
+                            "Deleted old bill PDF from storage",
+                            bill_id=str(bill.id),
+                            bill_date=str(bill.bill_date),
+                            storage_path=bill.storage_path,
+                        )
+                except Exception as e:
+                    self.log.warning(
+                        "Failed to delete old bill PDF",
+                        bill_id=str(bill.id),
+                        error=str(e),
+                    )
+
+            self.log.info(
+                "Rolling window cleanup completed",
+                consumer_id=str(consumer_id),
+                deleted_count=deleted_count,
+                max_bills=max_bills,
+            )
+
+            return deleted_count
+
+        except Exception as e:
+            self.log.error(
+                "Failed to enforce storage rolling window",
+                consumer_id=str(consumer_id),
+                error=str(e),
+                exc_info=True,
+            )
+            return 0

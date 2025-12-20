@@ -3,20 +3,22 @@
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from fastapi.exceptions import RequestValidationError
 
-from src.core.config import settings
-from src.core.logging import setup_logging, get_logger
-from src.core.database import db
-from src.api.routes import api_router
-from src.api.routes import health
 from src.api.middleware import (
-    RequestIDMiddleware,
     LoggingMiddleware,
+    RequestIDMiddleware,
     msedcl_exception_handler,
 )
+from src.api.routes import api_router, health
+from src.core.config import settings
+from src.core.database import db
+from src.core.logging import get_logger, setup_logging
+from src.core.metrics import setup_metrics
+from src.core.rate_limit import setup_rate_limiting
+from src.core.telemetry import init_telemetry
 from src.utils.exceptions import MSEDCLException as MSEDCLBaseException
 
 logger = get_logger(__name__)
@@ -49,6 +51,15 @@ def create_app() -> FastAPI:
     # Setup logging
     setup_logging()
     logger.info("Starting MSEDCL Automation API v1.0.0")
+
+    # Initialize OpenTelemetry tracing
+    init_telemetry(app)
+
+    # Setup rate limiting
+    setup_rate_limiting(app)
+
+    # Setup Prometheus metrics
+    setup_metrics(app)
 
     # Add middleware (order matters - first added is outermost)
     # Request ID middleware (adds X-Request-ID header)

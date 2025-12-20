@@ -1,8 +1,11 @@
 # FastAPI and Web Framework
-fastapi==0.104.1
+fastapi>=0.115.0  # Updated for 2025 best practices
 uvicorn[standard]==0.24.0
 pydantic>=2.8.0  # Python 3.13 support
 pydantic-settings>=2.1.0
+
+# Rate Limiting
+slowapi>=0.1.9
 
 # Database
 sqlalchemy>=2.0.31  # Python 3.13 support
@@ -15,6 +18,10 @@ psycopg2-binary>=2.9.10  # Python 3.13 support
 
 # Browser Automation
 playwright>=1.41.0  # Python 3.13 support with greenlet>=3.1.0
+
+# PDF Extraction (pdfplumber is primary extractor - 98.2% accuracy)
+pdfplumber>=0.11.0
+PyMuPDF>=1.24.0
 
 # OCR (optional - excluded for compatibility)
 # paddleocr==2.7.0.3
@@ -41,6 +48,18 @@ beautifulsoup4==4.12.2
 # Monitoring & Logging
 python-json-logger==2.0.7
 structlog==24.1.0
+
+# OpenTelemetry (Distributed Tracing & Observability)
+opentelemetry-api>=1.20.0
+opentelemetry-sdk>=1.20.0
+opentelemetry-instrumentation-fastapi>=0.41b0
+opentelemetry-instrumentation-sqlalchemy>=0.41b0
+opentelemetry-instrumentation-httpx>=0.41b0
+opentelemetry-instrumentation-logging>=0.41b0
+opentelemetry-exporter-otlp>=1.20.0  # For sending to Jaeger/Tempo/etc
+
+# Metrics
+prometheus-client>=0.20.0  # Prometheus metrics
 
 # Development & Testing
 pytest==7.4.3

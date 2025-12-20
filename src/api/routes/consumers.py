@@ -1,26 +1,28 @@
 """Consumer management endpoints"""
 
 from uuid import UUID
-from fastapi import APIRouter, Depends, HTTPException, status
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from src.api.deps import (
-    get_current_user_id,
-    get_current_consumer,
     get_consumer_service,
+    get_current_consumer,
+    get_current_user_id,
     get_job_service,
 )
-from src.services.consumer import ConsumerService
-from src.services.job import JobService
+from src.core.database import DatabaseManager
+from src.core.logging import get_logger
+from src.core.rate_limit import RateLimits, limiter
+from src.models.enums import ConsumerStatus
 from src.schemas.consumer import (
     ConsumerCreate,
-    ConsumerResponse,
     ConsumerDetailResponse,
+    ConsumerResponse,
 )
-from src.schemas.task import JobResponse, JobType, JobStatus
-from src.models.enums import ConsumerStatus
-from src.core.logging import get_logger
+from src.schemas.task import JobResponse, JobStatus, JobType
+from src.services.consumer import ConsumerService
+from src.services.job import JobService
 from src.utils.exceptions import DuplicateConsumerError
-from src.core.database import DatabaseManager
 
 logger = get_logger(__name__)
 
@@ -28,7 +30,9 @@ router = APIRouter(prefix="/consumers", tags=["Consumers"])
 
 
 @router.post("", response_model=ConsumerResponse, status_code=201)
+@limiter.limit(RateLimits.CONSUMER_CREATE)
 async def register_consumer(
+    request: Request,
     data: ConsumerCreate,
     service: ConsumerService = Depends(get_consumer_service),
     job_service: JobService = Depends(get_job_service),
@@ -45,15 +49,15 @@ async def register_consumer(
     complete registration flow.
     """
     try:
+        from src.core.config import settings
+        from src.models.enums import ConsumerStatus
         from src.repositories.consumer_repository import ConsumerRepository
         from src.repositories.job_repository import JobRepository
         from src.utils.login_name import (
-            generate_unique_login_name,
             generate_default_password,
             generate_mobile_number,
+            generate_unique_login_name,
         )
-        from src.core.config import settings
-        from src.models.enums import ConsumerStatus
 
         # Use database session from service
         async with service.db.begin():
@@ -129,7 +133,9 @@ async def register_consumer(
 
 
 @router.get("/me", response_model=ConsumerDetailResponse)
+@limiter.limit(RateLimits.CONSUMER_READ)
 async def get_my_consumer(
+    request: Request,
     consumer: ConsumerResponse = Depends(get_current_consumer),
     service: ConsumerService = Depends(get_consumer_service),
     job_service: JobService = Depends(get_job_service),
@@ -175,7 +181,9 @@ async def get_my_consumer(
 
 
 @router.get("/me/status", response_model=dict)
+@limiter.limit(RateLimits.CONSUMER_READ)
 async def get_registration_status(
+    request: Request,
     consumer: ConsumerResponse = Depends(get_current_consumer),
     job_service: JobService = Depends(get_job_service),
 ):

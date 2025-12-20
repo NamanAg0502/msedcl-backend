@@ -187,6 +187,123 @@ class BillRepository:
             )
             raise
 
+    async def get_oldest_with_storage(
+        self, consumer_id: UUID, skip_count: int = 12
+    ) -> List[Bill]:
+        """Get oldest bills that have storage paths, skipping the most recent ones.
+
+        Used for rolling window cleanup - returns bills older than the
+        most recent `skip_count` bills that still have PDFs in storage.
+
+        Args:
+            consumer_id: Consumer UUID
+            skip_count: Number of most recent bills to keep (default: 12)
+
+        Returns:
+            List of Bill models (oldest first) that should have their PDFs deleted
+        """
+        try:
+            # Get all bills with storage_path, ordered by date descending
+            # Skip the first `skip_count` (most recent) and return the rest
+            stmt = (
+                select(Bill)
+                .where(
+                    and_(
+                        Bill.consumer_id == consumer_id,
+                        Bill.storage_path.isnot(None),
+                    )
+                )
+                .order_by(Bill.bill_date.desc())
+                .offset(skip_count)
+            )
+            result = await self.db.execute(stmt)
+            bills = result.scalars().all()
+
+            self.log.debug(
+                "Retrieved oldest bills for cleanup",
+                consumer_id=str(consumer_id),
+                skip_count=skip_count,
+                bills_to_cleanup=len(bills),
+            )
+
+            return list(bills)
+
+        except Exception as e:
+            self.log.error(
+                "Failed to get oldest bills",
+                consumer_id=str(consumer_id),
+                skip_count=skip_count,
+                error=str(e),
+                exc_info=True,
+            )
+            raise
+
+    async def count_with_storage(self, consumer_id: UUID) -> int:
+        """Count bills with storage paths for a consumer.
+
+        Args:
+            consumer_id: Consumer UUID
+
+        Returns:
+            Number of bills with PDFs in storage
+        """
+        try:
+            from sqlalchemy import func
+
+            stmt = select(func.count(Bill.id)).where(
+                and_(
+                    Bill.consumer_id == consumer_id,
+                    Bill.storage_path.isnot(None),
+                )
+            )
+            result = await self.db.execute(stmt)
+            count = result.scalar() or 0
+
+            self.log.debug(
+                "Counted bills with storage",
+                consumer_id=str(consumer_id),
+                count=count,
+            )
+
+            return count
+
+        except Exception as e:
+            self.log.error(
+                "Failed to count bills with storage",
+                consumer_id=str(consumer_id),
+                error=str(e),
+                exc_info=True,
+            )
+            raise
+
+    async def clear_storage_path(self, bill_id: UUID) -> None:
+        """Clear storage path for a bill (after PDF is deleted from storage).
+
+        Args:
+            bill_id: Bill UUID
+        """
+        try:
+            bill = await self.get_by_id(bill_id)
+            if bill:
+                bill.storage_path = None
+                bill.storage_url = None
+                await self.db.commit()
+
+                self.log.info(
+                    "Cleared storage path for bill",
+                    bill_id=str(bill_id),
+                )
+
+        except Exception as e:
+            await self.db.rollback()
+            self.log.error(
+                "Failed to clear storage path",
+                bill_id=str(bill_id),
+                error=str(e),
+                exc_info=True,
+            )
+            raise
+
     async def exists(self, consumer_id: UUID, bill_date: datetime) -> bool:
         """Check if bill exists for consumer and date.
 

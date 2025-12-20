@@ -1,7 +1,8 @@
-"""Job/Task service with business logic (refactored to use JobRepository)"""
+"""Job/Task service with business logic."""
 
 from datetime import datetime
 from uuid import UUID
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.logging import get_logger
@@ -9,8 +10,8 @@ from src.models.task_log import TaskLog
 from src.repositories.job_repository import JobRepository
 from src.schemas.task import JobStatus, JobType
 from src.utils.exceptions import (
-    JobNotFoundError,
     DatabaseError,
+    JobNotFoundError,
 )
 
 logger = get_logger(__name__)
@@ -140,7 +141,7 @@ class JobService:
         # Note: This functionality is not in JobRepository yet
         # Would need to be added for full refactoring
         # For now, keep the original implementation
-        from sqlalchemy import select, and_
+        from sqlalchemy import and_, select
 
         try:
             # Build where clause
@@ -381,7 +382,7 @@ class JobService:
         """
         # Note: This functionality is not in JobRepository yet
         # Would need to be added for full refactoring
-        from sqlalchemy import select, and_
+        from sqlalchemy import and_, select
 
         try:
             # Build query
@@ -460,7 +461,7 @@ class JobService:
             JobNotFoundError: If no running job found
             DatabaseError: If query fails
         """
-        from sqlalchemy import select, and_
+        from sqlalchemy import and_, select
 
         try:
             query = select(TaskLog).where(
@@ -559,9 +560,11 @@ class JobService:
         # Note: This would need to be added to JobRepository
         # For now, keep direct implementation (TODO: add to repository)
         from datetime import timedelta
-        from src.models.tables import jobs
+
+        from sqlalchemy import and_, delete
+
         from src.models.enums import JobStatus as JobStatusEnum
-        from sqlalchemy import delete, and_
+        from src.models.tables import jobs
 
         try:
             cutoff_date = datetime.utcnow() - timedelta(days=days_old)
@@ -605,9 +608,11 @@ class JobService:
         # Note: This would need to be added to JobRepository
         # For now, keep direct implementation (TODO: add to repository)
         from datetime import timedelta
-        from src.models.tables import jobs
+
+        from sqlalchemy import and_, update
+
         from src.models.enums import JobStatus as JobStatusEnum
-        from sqlalchemy import update, and_
+        from src.models.tables import jobs
 
         try:
             cutoff_time = datetime.utcnow() - timedelta(hours=24)
@@ -653,9 +658,13 @@ class JobService:
         # Note: This would need to be added to JobRepository
         # For now, keep direct implementation (TODO: add to repository)
         from datetime import timedelta
-        from src.models.tables import jobs, consumers
-        from src.models.enums import JobStatus as JobStatusEnum, JobType as JobTypeEnum, ConsumerStatus
-        from sqlalchemy import select, func, and_
+
+        from sqlalchemy import and_, func, select
+
+        from src.models.enums import ConsumerStatus
+        from src.models.enums import JobStatus as JobStatusEnum
+        from src.models.enums import JobType as JobTypeEnum
+        from src.models.tables import consumers, jobs
 
         try:
             today_start = datetime.utcnow().replace(

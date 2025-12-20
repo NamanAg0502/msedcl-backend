@@ -3,14 +3,13 @@
 This module handles the login workflow automation including CAPTCHA solving and OTP verification.
 """
 
-import time
-from typing import Optional, Tuple
+from typing import Optional, Union
 
 from playwright.async_api import Page
 
 from src.automation.browser import PageHelper
 from src.automation.captcha import CaptchaExtractor, CaptchaSolver
-from src.automation.otp import OTPFetcher
+from src.automation.otp_service import OTPService, OTPType
 from src.automation.portal.base_automation import BasePortalAutomation
 from src.core.config import settings
 from src.utils.exceptions import (
@@ -27,7 +26,7 @@ class LoginAutomation(BasePortalAutomation):
     - Navigation to login page
     - Credentials filling
     - CAPTCHA solving
-    - OTP generation and verification
+    - OTP generation and verification (using IMAP IDLE)
     - Login submission
     """
 
@@ -42,26 +41,19 @@ class LoginAutomation(BasePortalAutomation):
         "login_btn": "button#loginButtonOTP, button#loginBtn, input[type='submit'][value*='Login'], button[value*='Login']",
     }
 
-    def __init__(self, captcha_solver: CaptchaSolver, otp_fetcher: OTPFetcher):
+    def __init__(self, captcha_solver: CaptchaSolver, otp_service: OTPService):
         """Initialize login automation.
 
         Args:
             captcha_solver: CaptchaSolver instance for CAPTCHA solving
-            otp_fetcher: OTPFetcher instance for retrieving OTPs from email
+            otp_service: OTPService instance for retrieving OTPs from email
         """
         super().__init__()
         self.captcha_solver = captcha_solver
-        self.otp_fetcher = otp_fetcher
+        self.otp_service = otp_service
 
     async def navigate_to_portal(self, page: Page) -> None:
-        """Navigate to MSEDCL login page.
-
-        Args:
-            page: Playwright Page instance
-
-        Raises:
-            BrowserAutomationException: If navigation fails
-        """
+        """Navigate to MSEDCL login page."""
         try:
             self.log.info("Navigating to login page", url=settings.MSEDCL_LOGIN_URL)
 
@@ -81,28 +73,17 @@ class LoginAutomation(BasePortalAutomation):
     async def fill_credentials(
         self, page: Page, login_name: str, password: str
     ) -> None:
-        """Fill login credentials (username and password).
-
-        Args:
-            page: Playwright Page instance
-            login_name: Login username
-            password: Login password
-
-        Raises:
-            BrowserAutomationException: If filling credentials fails
-        """
+        """Fill login credentials (username and password)."""
         try:
             self.log.info("Filling login credentials", login_name=login_name)
 
             page_helper = self._create_page_helper(page)
 
-            # Fill login name
             await page_helper.wait_and_fill(
                 self.SELECTORS["login_name_input"], login_name, timeout=10000
             )
             self.log.debug("Login name filled")
 
-            # Fill password
             await page_helper.wait_and_fill(
                 self.SELECTORS["password_input"], password, timeout=10000
             )
@@ -114,33 +95,17 @@ class LoginAutomation(BasePortalAutomation):
             self.log.error(
                 "Failed to fill login credentials", error=str(e), exc_info=True
             )
-            raise BrowserAutomationException(
-                f"Failed to fill credentials: {str(e)}"
-            )
+            raise BrowserAutomationException(f"Failed to fill credentials: {str(e)}")
 
     async def solve_captcha(self, page: Page) -> str:
-        """Solve CAPTCHA on login page.
-
-        Args:
-            page: Playwright Page instance
-
-        Returns:
-            Solved CAPTCHA text
-
-        Raises:
-            CAPTCHAException: If CAPTCHA solving fails
-        """
+        """Solve CAPTCHA on login page."""
         try:
             self.log.info("Solving CAPTCHA")
 
-            page_helper = self._create_page_helper(page)
-
-            # Extract CAPTCHA image
             captcha_image_bytes = await CaptchaExtractor.extract_from_page(
                 page, self.SELECTORS["captcha_img"]
             )
 
-            # Solve CAPTCHA
             captcha_text, confidence = await self.captcha_solver.solve(
                 captcha_image_bytes
             )
@@ -149,11 +114,8 @@ class LoginAutomation(BasePortalAutomation):
                 raise CAPTCHAException("CAPTCHA solving returned empty text")
 
             self.log.info(
-                "CAPTCHA solved successfully",
-                text=captcha_text,
-                confidence=confidence,
+                "CAPTCHA solved successfully", text=captcha_text, confidence=confidence
             )
-
             return captcha_text
 
         except CAPTCHAException:
@@ -162,22 +124,21 @@ class LoginAutomation(BasePortalAutomation):
             self.log.error("Failed to solve CAPTCHA", error=str(e), exc_info=True)
             raise CAPTCHAException(f"Failed to solve CAPTCHA: {str(e)}")
 
-    async def generate_otp(self, page: Page, captcha_solution: str) -> tuple[bool, Optional[float]]:
+    async def generate_otp(self, page: Page, captcha_solution: str, email: str) -> bool:
         """Fill CAPTCHA solution and click Generate OTP button.
 
-        This method detects if CAPTCHA was invalid by listening for error dialogs.
+        This method:
+        1. Connects to IMAP and marks watermark (before clicking)
+        2. Fills CAPTCHA and clicks Generate OTP
+        3. Detects if CAPTCHA was invalid by listening for error dialogs
 
         Args:
             page: Playwright Page instance
             captcha_solution: Solved CAPTCHA text
+            email: Email address for OTP (used for IMAP connection)
 
         Returns:
-            Tuple of (success, timestamp):
-            - success: True if OTP generated successfully, False if invalid CAPTCHA
-            - timestamp: Unix timestamp when OTP button was clicked (None if failed)
-
-        Raises:
-            BrowserAutomationException: If operation fails
+            True if OTP generated successfully, False if invalid CAPTCHA
         """
         try:
             self.log.info("Generating OTP with CAPTCHA solution")
@@ -189,6 +150,13 @@ class LoginAutomation(BasePortalAutomation):
                 self.SELECTORS["captcha_input"], captcha_solution, timeout=10000
             )
             self.log.debug("CAPTCHA solution filled")
+
+            # Connect to IMAP if not already connected
+            if not self.otp_service._connected:
+                await self.otp_service.connect(email)
+
+            # Mark watermark BEFORE clicking Generate OTP (instant - no fetch)
+            await self.otp_service.mark_watermark()
 
             # Set up dialog listener to detect invalid CAPTCHA
             dialog_accepted = False
@@ -208,11 +176,10 @@ class LoginAutomation(BasePortalAutomation):
 
             page.on("dialog", handle_dialog)
 
-            # Click Generate OTP button and capture timestamp
+            # Click Generate OTP button
             await page_helper.wait_and_click(
                 self.SELECTORS["generate_otp_btn"], timeout=10000
             )
-            otp_timestamp = time.time()  # Capture timestamp right after click
             self.log.debug("Generate OTP button clicked")
 
             # Wait briefly for dialog to appear
@@ -226,21 +193,22 @@ class LoginAutomation(BasePortalAutomation):
                 self.log.warning(
                     "Invalid CAPTCHA dialog detected", message=dialog_message
                 )
-                return (False, None)
+                return False
 
             self.log.info("OTP generation successful")
-            return (True, otp_timestamp)
+            return True
 
         except Exception as e:
             self.log.error("Failed to generate OTP", error=str(e), exc_info=True)
             raise BrowserAutomationException(f"Failed to generate OTP: {str(e)}")
 
-    async def fetch_otp(self, email: str, timestamp: float = None) -> str:
-        """Fetch OTP from email.
+    async def fetch_otp(self, email: str) -> str:
+        """Fetch OTP from email using IMAP IDLE.
+
+        Uses the pre-connected OTPService with watermark for fast retrieval.
 
         Args:
             email: Email address where OTP was sent
-            timestamp: Optional timestamp when OTP was generated (defaults to 15s ago)
 
         Returns:
             OTP string
@@ -249,17 +217,11 @@ class LoginAutomation(BasePortalAutomation):
             OTPError: If OTP retrieval fails
         """
         try:
-            # Default to 15 seconds ago to account for clock skew
-            if timestamp is None:
-                timestamp = time.time() - 15
+            self.log.info("Waiting for OTP with IMAP IDLE", email=email)
 
-            self.log.info("Fetching OTP from email", email=email, timestamp=timestamp)
-
-            otp = await self.otp_fetcher.fetch_otp(
-                target_email=email,
+            otp = await self.otp_service.wait_for_otp(
+                otp_type=OTPType.LOGIN,
                 timeout_seconds=settings.OTP_TIMEOUT_SECONDS,
-                poll_interval=settings.OTP_POLL_INTERVAL,
-                after_timestamp=timestamp,
             )
 
             if not otp:
@@ -277,25 +239,14 @@ class LoginAutomation(BasePortalAutomation):
     async def submit_otp(self, page: Page, otp: str) -> bool:
         """Fill OTP and submit login form.
 
-        This method detects if OTP was invalid by listening for error dialogs.
-
-        Args:
-            page: Playwright Page instance
-            otp: OTP from email
-
         Returns:
-            True if login successful (no error dialog)
-            False if error dialog appeared (invalid OTP)
-
-        Raises:
-            BrowserAutomationException: If filling OTP or submitting fails
+            True if login successful, False if error dialog appeared
         """
         try:
             self.log.info("Submitting OTP for login")
 
             page_helper = self._create_page_helper(page)
 
-            # Set up dialog listener to detect invalid OTP
             dialog_accepted = False
             dialog_message = None
 
@@ -317,7 +268,6 @@ class LoginAutomation(BasePortalAutomation):
             )
             self.log.debug("OTP filled")
 
-            # Add dialog listener
             page.on("dialog", handle_dialog)
 
             # Click Login button
@@ -327,10 +277,8 @@ class LoginAutomation(BasePortalAutomation):
             # Wait briefly for dialog or navigation
             await page.wait_for_timeout(2000)
 
-            # Remove listener
             page.remove_listener("dialog", handle_dialog)
 
-            # Check if dialog was detected (indicates invalid OTP)
             if dialog_accepted:
                 self.log.warning("Invalid OTP dialog detected", message=dialog_message)
                 return False
@@ -341,7 +289,8 @@ class LoginAutomation(BasePortalAutomation):
                 self.log.info("Login navigation successful")
             except Exception as e:
                 self.log.debug(
-                    "Navigation wait timed out, but OTP may still be valid", error=str(e)
+                    "Navigation wait timed out, but OTP may still be valid",
+                    error=str(e),
                 )
 
             self.log.info("Login submission successful")

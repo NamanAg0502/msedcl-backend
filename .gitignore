@@ -77,18 +77,17 @@ temp/
 
 # Data storage
 data/
+output/
 
 # OS specific
 Thumbs.db
 .DS_Store
-*.swp
-*.swo
 
 # Alembic
-versions/__pycache__/
+alembic/versions/__pycache__/
 
 # Claude Code settings
 .claude/
 
 # Uploads
-uploads
+uploads/

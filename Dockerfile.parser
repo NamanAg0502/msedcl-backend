@@ -1,0 +1,59 @@
+# Parser Worker with MinerU/Docling for PDF extraction
+# Requires ~8GB RAM for MinerU models
+
+FROM python:3.11-slim
+
+WORKDIR /app
+
+# Install system dependencies for MinerU and PDF processing
+RUN apt-get update && apt-get install -y \
+    # MinerU/Docling dependencies
+    libgl1-mesa-glx \
+    libglib2.0-0 \
+    libsm6 \
+    libxext6 \
+    libxrender-dev \
+    libgomp1 \
+    # PDF utilities
+    poppler-utils \
+    # Build tools (may be needed for some packages)
+    gcc \
+    g++ \
+    # Cleanup
+    && rm -rf /var/lib/apt/lists/*
+
+# Install base Python dependencies first (for caching)
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Install parser-specific dependencies
+COPY requirements-parser.txt .
+RUN pip install --no-cache-dir -r requirements-parser.txt
+
+# Download MinerU models (baked into image for faster startup)
+# This downloads ~2GB of models
+RUN python -c "from magic_pdf.pipe.UNIPipe import UNIPipe; print('MinerU models ready')" || \
+    echo "MinerU model download deferred to runtime"
+
+# Copy application code
+COPY src/ src/
+COPY scripts/ scripts/
+
+# Create non-root user
+RUN useradd -m -u 1000 appuser && \
+    chown -R appuser:appuser /app && \
+    mkdir -p /home/appuser/.cache && \
+    chown -R appuser:appuser /home/appuser
+
+USER appuser
+
+# Environment variables
+ENV PYTHONUNBUFFERED=1
+ENV WORKER_TYPE=parser
+
+# Health check
+HEALTHCHECK --interval=60s --timeout=10s --start-period=60s --retries=3 \
+    CMD python -c "from pathlib import Path; import sys; sys.exit(0 if Path('/tmp/worker_heartbeat').exists() and (Path('/tmp/worker_heartbeat').stat().st_mtime > __import__('time').time() - 120) else 1)"
+
+# Run parser worker
+CMD ["python", "-m", "src.worker.main"]

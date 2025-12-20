@@ -89,6 +89,58 @@ class StorageClient:
                 f"Unexpected error uploading PDF: {str(e)}"
             )
 
+    async def upload_csv(
+        self,
+        file_content: bytes,
+        consumer_id: str,
+        filename: str,
+    ) -> tuple[str, int]:
+        """Upload CSV to R2 storage
+
+        Args:
+            file_content: CSV file bytes
+            consumer_id: Consumer ID (UUID as string)
+            filename: Output filename
+
+        Returns:
+            Tuple of (public_url, file_size)
+
+        Raises:
+            StorageException: If upload fails
+        """
+        try:
+            file_key = f"exports/{consumer_id}/{filename}"
+
+            async with self.session.client(
+                "s3",
+                endpoint_url=self.endpoint_url,
+            ) as client:
+                await client.put_object(
+                    Bucket=self.bucket_name,
+                    Key=file_key,
+                    Body=file_content,
+                    ContentType="text/csv",
+                    Metadata={
+                        "consumer_id": consumer_id,
+                    },
+                )
+
+            url = f"{self.public_url}/{file_key}"
+            file_size = len(file_content)
+
+            logger.info(
+                f"CSV uploaded successfully: {filename} "
+                f"({file_size} bytes) -> {url}"
+            )
+            return url, file_size
+
+        except ClientError as e:
+            logger.error(f"Failed to upload CSV {filename}: {str(e)}")
+            raise StorageException(f"Failed to upload CSV {filename}: {str(e)}")
+        except Exception as e:
+            logger.error(f"Unexpected error uploading CSV {filename}: {str(e)}")
+            raise StorageException(f"Unexpected error uploading CSV: {str(e)}")
+
     async def delete_pdf(self, file_key: str) -> bool:
         """Delete PDF from R2 storage
 

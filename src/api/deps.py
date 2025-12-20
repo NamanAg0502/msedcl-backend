@@ -1,37 +1,62 @@
-"""Dependencies for API routes"""
+"""Dependencies for API routes.
 
-from typing import AsyncGenerator, cast
+This module provides dependency injection using FastAPI's Annotated pattern
+(recommended as of FastAPI 0.95+). TypeAliases are used to reduce repetition
+and improve code readability.
+
+Usage in routes:
+    @router.get("/items")
+    async def list_items(
+        db: DbSession,
+        service: ConsumerSvc,
+    ):
+        ...
+"""
+
+from typing import Annotated, AsyncGenerator
 from uuid import UUID
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
-from fastapi import Depends, HTTPException, status, Header
 
-from src.core.database import db
+from fastapi import Depends, Header, HTTPException, status
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from src.core.config import settings
+from src.core.database import db
 from src.core.logging import get_logger
-from src.services.storage import StorageClient
-from src.services.consumer import ConsumerService
-from src.services.bill import BillService
-from src.services.job import JobService
-from src.storage.supabase_client import SupabaseStorageClient
 from src.schemas.consumer import ConsumerResponse
+from src.services.bill import BillService
+from src.services.consumer import ConsumerService
+from src.services.job import JobService
+from src.services.storage import StorageClient
+from src.storage.supabase_client import SupabaseStorageClient
 from src.utils.exceptions import ConsumerNotFoundError
 
 logger = get_logger(__name__)
 
-# Storage client singleton
+# =============================================================================
+# Core Dependencies
+# =============================================================================
+
+# Storage client singletons (initialized lazily)
 _storage_client: StorageClient | None = None
 _supabase_storage_client: SupabaseStorageClient | None = None
 
 
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
-    """Database session dependency"""
+    """Database session dependency.
+
+    Yields an async database session from the connection pool.
+    Session is automatically closed after request completion.
+    """
     async with db.get_session() as session:
         yield session
 
 
 async def get_storage() -> StorageClient:
-    """Storage client dependency"""
+    """Storage client dependency (R2/S3).
+
+    Returns a singleton storage client for cloud storage operations.
+    """
     global _storage_client
     if _storage_client is None:
         _storage_client = StorageClient()
@@ -39,17 +64,25 @@ async def get_storage() -> StorageClient:
 
 
 async def get_supabase_storage() -> SupabaseStorageClient:
-    """Supabase storage client dependency"""
+    """Supabase storage client dependency.
+
+    Returns a singleton Supabase storage client.
+    """
     global _supabase_storage_client
     if _supabase_storage_client is None:
         _supabase_storage_client = SupabaseStorageClient()
     return _supabase_storage_client
 
 
+# =============================================================================
+# Service Dependencies
+# =============================================================================
+
+
 async def get_consumer_service(
     db: AsyncSession = Depends(get_db),
 ) -> ConsumerService:
-    """Consumer service dependency"""
+    """Consumer service dependency."""
     return ConsumerService(db)
 
 
@@ -57,15 +90,32 @@ async def get_bill_service(
     db: AsyncSession = Depends(get_db),
     storage: StorageClient = Depends(get_storage),
 ) -> BillService:
-    """Bill service dependency"""
+    """Bill service dependency."""
     return BillService(db)
 
 
 async def get_job_service(
     db: AsyncSession = Depends(get_db),
 ) -> JobService:
-    """Job service dependency"""
+    """Job service dependency."""
     return JobService(db)
+
+
+# =============================================================================
+# Annotated TypeAliases (FastAPI 2025 Best Practice)
+# =============================================================================
+
+# Database
+DbSession = Annotated[AsyncSession, Depends(get_db)]
+
+# Storage
+Storage = Annotated[StorageClient, Depends(get_storage)]
+SupabaseStorage = Annotated[SupabaseStorageClient, Depends(get_supabase_storage)]
+
+# Services
+ConsumerSvc = Annotated[ConsumerService, Depends(get_consumer_service)]
+BillSvc = Annotated[BillService, Depends(get_bill_service)]
+JobSvc = Annotated[JobService, Depends(get_job_service)]
 
 
 async def get_current_user_id(
@@ -163,3 +213,11 @@ async def get_current_consumer(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to retrieve consumer",
         )
+
+
+# =============================================================================
+# Auth TypeAliases
+# =============================================================================
+
+CurrentUserId = Annotated[UUID, Depends(get_current_user_id)]
+CurrentConsumer = Annotated[ConsumerResponse, Depends(get_current_consumer)]

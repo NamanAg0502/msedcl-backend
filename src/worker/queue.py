@@ -2,21 +2,21 @@
 
 import traceback
 from datetime import datetime, timedelta
-from uuid import UUID
 from typing import Optional
+from uuid import UUID
 
-from sqlalchemy import select, update, insert, text, and_, or_
+from sqlalchemy import and_, insert, or_, select, text, update
 from sqlalchemy.ext.asyncio import (
-    AsyncSession,
     AsyncEngine,
-    create_async_engine,
+    AsyncSession,
     async_sessionmaker,
+    create_async_engine,
 )
 from sqlalchemy.pool import NullPool
 
-from src.models.tables import jobs, failure_logs
-from src.models.enums import JobStatus, JobType, ErrorType
 from src.core.logging import get_logger
+from src.models.enums import ErrorType, JobStatus, JobType
+from src.models.tables import failure_logs, jobs
 
 logger = get_logger(__name__)
 
@@ -35,6 +35,7 @@ class JobQueue:
         try:
             # Get settings to check for custom schema
             from src.core.config import get_settings
+
             settings = get_settings()
 
             # Configure server settings with schema if specified
@@ -48,9 +49,7 @@ class JobQueue:
                 poolclass=None,
                 pool_size=2,
                 max_overflow=5,
-                connect_args={
-                    "server_settings": server_settings
-                },
+                connect_args={"server_settings": server_settings},
             )
 
             self.session_factory = async_sessionmaker(
@@ -133,6 +132,7 @@ class JobQueue:
                     "id": row.id,
                     "type": row.type,
                     "consumer_id": row.consumer_id,
+                    "bill_id": row.bill_id,  # For parsing jobs
                     "status": JobStatus.PROCESSING.value,
                     "priority": row.priority,
                     "attempt": new_attempt,
@@ -312,6 +312,84 @@ class JobQueue:
             except Exception as e:
                 await session.rollback()
                 logger.error(f"Error sending heartbeat for job {job_id}: {e}")
+
+    async def update_stage(self, job_id: UUID, stage: str) -> None:
+        """Update workflow stage for a job.
+
+        Args:
+            job_id: Job UUID
+            stage: Stage value from WorkflowStage enum (e.g., 'reg_started')
+        """
+        async with await self._get_session() as session:
+            try:
+                update_stmt = (
+                    update(jobs)
+                    .where(jobs.c.id == job_id)
+                    .values(
+                        stage=stage,
+                        claimed_at=datetime.utcnow(),  # Also update heartbeat
+                    )
+                )
+
+                await session.execute(update_stmt)
+                await session.commit()
+
+                logger.debug(f"Job {job_id} stage updated to: {stage}")
+
+            except Exception as e:
+                await session.rollback()
+                logger.error(f"Error updating stage for job {job_id}: {e}")
+
+    async def create_parsing_job(
+        self,
+        consumer_id: UUID,
+        bill_id: UUID,
+        priority: int = 1,
+    ) -> UUID:
+        """Create a new parsing job for a bill.
+
+        Args:
+            consumer_id: Consumer UUID
+            bill_id: Bill UUID to parse
+            priority: Job priority (default 1)
+
+        Returns:
+            Created job UUID
+        """
+        async with await self._get_session() as session:
+            try:
+                from uuid import uuid4
+
+                job_id = uuid4()
+
+                insert_stmt = insert(jobs).values(
+                    id=job_id,
+                    type=JobType.PARSING.value,
+                    consumer_id=consumer_id,
+                    bill_id=bill_id,
+                    status=JobStatus.PENDING.value,
+                    priority=priority,
+                    attempt=0,
+                )
+
+                await session.execute(insert_stmt)
+                await session.commit()
+
+                logger.info(
+                    f"Created parsing job {job_id} for bill {bill_id}",
+                    extra={
+                        "job_id": str(job_id),
+                        "bill_id": str(bill_id),
+                        "consumer_id": str(consumer_id),
+                    },
+                )
+
+                return job_id
+
+            except Exception as e:
+                await session.rollback()
+                logger.error(f"Error creating parsing job: {e}")
+                raise
 
     async def recover_stuck(self, timeout_minutes: int = 15) -> int:
         """Recover stuck jobs, return count"""

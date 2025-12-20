@@ -187,6 +187,71 @@ class SupabaseStorageClient:
             )
             raise Exception(f"Supabase PDF upload failed: {str(e)}")
 
+    async def upload_csv(
+        self,
+        consumer_id: str,
+        filename: str,
+        csv_content: bytes,
+    ) -> tuple[str, str]:
+        """Upload CSV export to Supabase Storage.
+
+        Args:
+            consumer_id: Consumer UUID as string
+            filename: CSV filename
+            csv_content: CSV content as bytes
+
+        Returns:
+            Tuple of (storage_path, public_url)
+
+        Raises:
+            Exception: If upload fails
+        """
+        try:
+            client = self._get_client()
+            storage_path = f"exports/{consumer_id}/{filename}"
+
+            self.log.info(
+                "Uploading CSV to Supabase",
+                consumer_id=consumer_id,
+                filename=filename,
+                storage_path=storage_path,
+                size_bytes=len(csv_content),
+            )
+
+            # Upload to Supabase Storage
+            response = client.storage.from_(self.bucket_name).upload(
+                path=storage_path,
+                file=csv_content,
+                file_options={
+                    "content-type": "text/csv",
+                    "upsert": "true",
+                },
+            )
+
+            # Get public URL
+            public_url = client.storage.from_(self.bucket_name).get_public_url(
+                storage_path
+            )
+
+            self.log.info(
+                "CSV uploaded successfully",
+                storage_path=storage_path,
+                public_url=public_url,
+                size_bytes=len(csv_content),
+            )
+
+            return storage_path, public_url
+
+        except Exception as e:
+            self.log.error(
+                "Failed to upload CSV to Supabase",
+                consumer_id=consumer_id,
+                filename=filename,
+                error=str(e),
+                exc_info=True,
+            )
+            raise Exception(f"Supabase CSV upload failed: {str(e)}")
+
     async def get_public_url(self, storage_path: str) -> str:
         """Get public URL for bill file.
 
@@ -342,6 +407,43 @@ class SupabaseStorageClient:
                 exc_info=True,
             )
             raise Exception(f"Failed to list bills: {str(e)}")
+
+    async def download_file(self, storage_path: str) -> Optional[bytes]:
+        """Download file from Supabase Storage.
+
+        Args:
+            storage_path: Storage path (e.g., "uuid/2024-01.pdf")
+
+        Returns:
+            File content as bytes, or None if download fails
+
+        Raises:
+            Exception: If download fails
+        """
+        try:
+            client = self._get_client()
+
+            self.log.info("Downloading file from Supabase", storage_path=storage_path)
+
+            # Download file
+            response = client.storage.from_(self.bucket_name).download(storage_path)
+
+            self.log.info(
+                "File downloaded successfully",
+                storage_path=storage_path,
+                size_bytes=len(response) if response else 0,
+            )
+
+            return response
+
+        except Exception as e:
+            self.log.error(
+                "Failed to download file",
+                storage_path=storage_path,
+                error=str(e),
+                exc_info=True,
+            )
+            return None
 
 
 # Global storage client instance

@@ -1,10 +1,13 @@
 """Base workflow class with common functionality"""
 
 from abc import ABC, abstractmethod
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 from uuid import UUID
 
 import structlog
+
+if TYPE_CHECKING:
+    from src.worker.queue import JobQueue
 
 
 class BaseWorkflow(ABC):
@@ -12,12 +15,34 @@ class BaseWorkflow(ABC):
     Base class for all workflows.
 
     Provides common functionality for workflow execution,
-    error handling, and logging.
+    error handling, logging, and stage tracking.
     """
 
-    def __init__(self):
-        """Initialize base workflow."""
+    def __init__(
+        self, job_id: Optional[UUID] = None, queue: Optional["JobQueue"] = None
+    ):
+        """Initialize base workflow.
+
+        Args:
+            job_id: Optional job ID for stage tracking
+            queue: Optional job queue for stage updates
+        """
         self.log = structlog.get_logger(self.__class__.__name__)
+        self._job_id = job_id
+        self._queue = queue
+
+    async def _update_stage(self, stage: str) -> None:
+        """Update workflow stage if queue is available.
+
+        Args:
+            stage: Stage value from WorkflowStage enum
+        """
+        if self._queue and self._job_id:
+            try:
+                await self._queue.update_stage(self._job_id, stage)
+                self.log.debug(f"Stage updated: {stage}", job_id=str(self._job_id))
+            except Exception as e:
+                self.log.warning(f"Failed to update stage: {e}")
 
     @abstractmethod
     async def execute(self, *args, **kwargs) -> Any:

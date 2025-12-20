@@ -1,6 +1,7 @@
 """Configuration management using Pydantic v2"""
 
 from typing import Literal
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -77,7 +78,8 @@ class Settings(BaseSettings):
     OTP_POLL_INTERVAL: int = 5
 
     # Default credentials for registration
-    DEFAULT_PASSWORD: str = "Msedcl@123"
+    # Note: DEFAULT_PASSWORD is deprecated - passwords are now generated securely
+    # per consumer using generate_secure_password() in src/utils/login_name.py
     DEFAULT_MOBILE_NUMBER: str = (
         ""  # Mobile number for registration (should be set in env)
     )
@@ -89,6 +91,11 @@ class Settings(BaseSettings):
     # Security
     API_KEY_HEADER: str = "X-API-Key"
     SECRET_KEY: str = ""
+
+    # OpenTelemetry (Distributed Tracing)
+    OTEL_ENABLED: bool = False  # Enable OpenTelemetry tracing
+    OTEL_EXPORTER_OTLP_ENDPOINT: str = ""  # OTLP endpoint (e.g., http://localhost:4317)
+    OTEL_EXPORTER_OTLP_INSECURE: bool = True  # Use insecure connection (for local dev)
 
     # Worker
     WORKER_ID: str = ""  # Unique worker identifier (e.g., hostname-uuid)

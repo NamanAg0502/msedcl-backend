@@ -1,0 +1,18 @@
+# Parser-specific dependencies for bill PDF extraction
+# These are in addition to base requirements.txt
+
+# PDF Extraction - Primary: MinerU (magic-pdf)
+# MinerU is a high-accuracy document extraction library
+magic-pdf>=0.9.0
+
+# PDF Extraction - Fallback: Docling
+# IBM's document extraction library with 97.9% table accuracy
+docling>=2.15.0
+
+# HTML parsing for table extraction
+beautifulsoup4>=4.12.0
+lxml>=5.0.0
+
+# PDF utilities
+PyMuPDF>=1.24.0  # For PDF text extraction as fallback
+pdfplumber>=0.10.0  # Additional PDF parsing option

@@ -61,10 +61,15 @@ class Bill(Base):
     current_reading = Column(Integer, nullable=True)
     units_consumed = Column(Integer, nullable=True)
 
-    # Additional info
+    # Status
     status = Column(
         String(20), default="pending", nullable=False
     )  # pending, processed, failed, downloaded
+
+    # Parsing status
+    parsing_status = Column(
+        String(20), default="pending", nullable=False, index=True
+    )  # pending, processing, completed, failed
 
     # PDF storage
     pdf_url = Column(String(500), nullable=True)  # Cloudflare R2 URL

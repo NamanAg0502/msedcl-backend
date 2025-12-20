@@ -3,13 +3,12 @@
 This module handles the registration workflow automation including OTP verification.
 """
 
-import time
-from typing import Optional
+from typing import Optional, Union
 
 from playwright.async_api import Page
 
 from src.automation.browser import PageHelper
-from src.automation.otp import OTPFetcher
+from src.automation.otp_service import OTPService, OTPType
 from src.automation.portal.base_automation import BasePortalAutomation
 from src.core.config import settings
 from src.utils.exceptions import BrowserAutomationException, OTPError
@@ -21,7 +20,7 @@ class RegistrationAutomation(BasePortalAutomation):
     This class manages:
     - Navigation to registration page
     - Form filling with consumer details
-    - OTP generation and verification
+    - OTP generation and verification (using IMAP IDLE)
     - Registration submission
     """
 
@@ -38,14 +37,14 @@ class RegistrationAutomation(BasePortalAutomation):
         "submit_btn": "button#submitButton",
     }
 
-    def __init__(self, otp_fetcher: OTPFetcher):
+    def __init__(self, otp_service: OTPService):
         """Initialize registration automation.
 
         Args:
-            otp_fetcher: OTPFetcher instance for retrieving OTPs from email
+            otp_service: OTPService instance for retrieving OTPs from email
         """
         super().__init__()
-        self.otp_fetcher = otp_fetcher
+        self.otp_service = otp_service
 
     async def navigate_to_portal(self, page: Page) -> None:
         """Navigate to MSEDCL registration page.
@@ -87,15 +86,19 @@ class RegistrationAutomation(BasePortalAutomation):
         email: str,
         login_name: str,
         password: str,
-    ) -> None:
+        login_name_generator: callable = None,
+        max_login_retries: int = 3,
+    ) -> str:
         """Fill registration form and submit.
 
         This method performs the complete registration flow:
-        1. Fill consumer details (number, mobile, email)
-        2. Click Generate OTP button
-        3. Fetch OTP from email
-        4. Fill OTP, login name, and password
-        5. Submit registration
+        1. Connect to IMAP and mark watermark (parallel with form fill)
+        2. Fill consumer details (number, mobile, email)
+        3. Click Generate OTP button
+        4. Wait for OTP using IMAP IDLE (instant push notification)
+        5. Fill OTP, login name, and password
+        6. Submit registration
+        7. If login name collision, retry with new login name (same OTP)
 
         Args:
             page: Playwright Page instance
@@ -104,6 +107,11 @@ class RegistrationAutomation(BasePortalAutomation):
             email: Email address for OTP
             login_name: Desired login username
             password: Account password
+            login_name_generator: Async callable that returns a new unique login name
+            max_login_retries: Max retries for login name collision (default 3)
+
+        Returns:
+            The login name that was successfully used
 
         Raises:
             BrowserAutomationException: If form filling or submission fails
@@ -114,32 +122,81 @@ class RegistrationAutomation(BasePortalAutomation):
 
             page_helper = self._create_page_helper(page)
 
+            # Connect to IMAP if not already connected
+            if not self.otp_service._connected:
+                await self.otp_service.connect(email)
+
             # Fill consumer details
             await self._fill_consumer_details(
                 page_helper, consumer_number, mobile_number, email
             )
 
-            # Generate and fetch OTP
-            otp_success, otp_timestamp = await self._generate_otp(page_helper)
-            if not otp_success or otp_timestamp is None:
+            # Mark watermark BEFORE clicking Generate OTP (instant - no fetch)
+            await self.otp_service.mark_watermark()
+
+            # Generate OTP
+            otp_success = await self._generate_otp(page_helper)
+            if not otp_success:
                 raise BrowserAutomationException(
                     "Failed to generate OTP - validation error detected. "
                     "Please check that all fields (consumer number, mobile, email) are filled correctly."
                 )
-            otp = await self._fetch_otp(email, otp_timestamp)
 
-            # Fill credentials and submit
-            registration_success = await self._fill_credentials_and_submit(
-                page_helper, otp, login_name, password
-            )
+            # Wait for OTP using IMAP IDLE (push notification - much faster!)
+            otp = await self._fetch_otp()
 
-            if not registration_success:
-                raise BrowserAutomationException(
-                    "Registration submission failed - error dialog detected. "
-                    "Please check OTP, login name, and password fields."
+            # Try to submit with login name, retry on collision
+            current_login_name = login_name
+            for attempt in range(1, max_login_retries + 1):
+                self.log.info(
+                    f"Submitting registration (attempt {attempt}/{max_login_retries})",
+                    login_name=current_login_name,
                 )
 
-            self.log.info("Registration form submitted successfully")
+                # Fill credentials and submit
+                (
+                    registration_success,
+                    error_message,
+                ) = await self._fill_credentials_and_submit(
+                    page_helper, otp, current_login_name, password
+                )
+
+                if registration_success:
+                    self.log.info(
+                        "Registration form submitted successfully",
+                        login_name=current_login_name,
+                    )
+                    return current_login_name
+
+                # Check if it's a login name collision
+                error_lower = (error_message or "").lower()
+                if (
+                    "login name already exist" in error_lower
+                    or "already exist" in error_lower
+                ):
+                    if login_name_generator and attempt < max_login_retries:
+                        self.log.warning(
+                            "Login name collision, generating new name",
+                            old_login_name=current_login_name,
+                        )
+                        current_login_name = await login_name_generator()
+                        self.log.info(
+                            "Retrying with new login name",
+                            new_login_name=current_login_name,
+                        )
+                        continue
+                    else:
+                        raise BrowserAutomationException(
+                            f"Login name collision after {attempt} attempts: {error_message}"
+                        )
+                else:
+                    raise BrowserAutomationException(
+                        f"Registration failed: {error_message or 'Unknown error'}"
+                    )
+
+            raise BrowserAutomationException(
+                f"Registration failed after {max_login_retries} attempts"
+            )
 
         except (BrowserAutomationException, OTPError):
             raise
@@ -160,14 +217,7 @@ class RegistrationAutomation(BasePortalAutomation):
         mobile_number: str,
         email: str,
     ) -> None:
-        """Fill consumer number, mobile, and email fields.
-
-        Args:
-            page_helper: PageHelper instance
-            consumer_number: Consumer number
-            mobile_number: Mobile number
-            email: Email address
-        """
+        """Fill consumer number, mobile, and email fields."""
         self.log.debug("Filling consumer details")
 
         await page_helper.wait_and_fill(
@@ -190,94 +240,102 @@ class RegistrationAutomation(BasePortalAutomation):
 
         self.log.debug("Consumer details filled")
 
-    async def _generate_otp(
-        self, page_helper: PageHelper
-    ) -> tuple[bool, Optional[float]]:
-        """Click Generate OTP button and return success status and timestamp.
+    async def _generate_otp(self, page_helper: PageHelper) -> bool:
+        """Click Generate OTP button and return success status.
 
-        Sets up dialog listener to detect validation errors (e.g., missing mobile number).
-
-        Args:
-            page_helper: PageHelper instance
+        Sets up dialog listener to detect validation errors.
 
         Returns:
-            Tuple of (success, timestamp):
-            - success: True if OTP generated successfully, False if validation error detected
-            - timestamp: Unix timestamp when OTP button was clicked (None if failed)
+            True if OTP generated successfully, False if validation error detected
         """
         self.log.debug("Generating OTP")
 
-        # Set up dialog listener to detect validation errors
-        dialog_accepted = False
-        dialog_message = None
+        # Set up dialog listener to handle multiple dialogs
+        dialog_messages = []
 
         async def handle_dialog(dialog):
-            nonlocal dialog_accepted, dialog_message
             self.log.info(
                 "Dialog detected after Generate OTP",
                 type=dialog.type,
                 message=dialog.message,
             )
-            dialog_message = dialog.message
+            dialog_messages.append(dialog.message)
             await dialog.accept()
-            dialog_accepted = True
             self.log.debug("Dialog accepted")
 
         page_helper.page.on("dialog", handle_dialog)
 
-        # Capture timestamp before clicking
-        otp_timestamp = time.time()
-
         # Click Generate OTP button
-        await page_helper.wait_and_click(
-            self.SELECTORS["generate_otp_btn"],
-            timeout=10000,
-        )
+        try:
+            await page_helper.page.wait_for_selector(
+                self.SELECTORS["generate_otp_btn"],
+                state="visible",
+                timeout=10000,
+            )
+            await page_helper.page.click(
+                self.SELECTORS["generate_otp_btn"],
+                timeout=5000,
+            )
+            self.log.debug(
+                "Element clicked", selector=self.SELECTORS["generate_otp_btn"]
+            )
+        except Exception as e:
+            if dialog_messages:
+                self.log.debug(
+                    "Click may have been interrupted by dialog, continuing..."
+                )
+            else:
+                raise
 
-        # Wait for dialog to appear
-        await page_helper.page.wait_for_timeout(1000)
+        # Wait for dialogs to be processed
+        await page_helper.page.wait_for_timeout(2000)
 
         # Remove listener
         page_helper.page.remove_listener("dialog", handle_dialog)
 
-        # Check if dialog was detected (indicates validation error)
-        if dialog_accepted:
-            # Check if it's an error dialog (not just a confirmation)
-            error_keywords = [
-                "please enter",
-                "invalid",
-                "error",
-                "required",
-                "missing",
-                "mobile",
-                "email",
-                "consumer",
-            ]
-            is_error = any(
-                keyword.lower() in dialog_message.lower() for keyword in error_keywords
-            )
+        # Check if any dialog was a validation error
+        success_indicators = [
+            "otp has been sent",
+            "do you want to continue",
+            "will get otp",
+        ]
+        error_indicators = [
+            "please enter valid",
+            "invalid",
+            "already exist",
+            "error",
+            "required field",
+            "missing",
+        ]
+
+        for msg in dialog_messages:
+            msg_lower = msg.lower()
+
+            # First check if it's a success/confirmation message
+            is_success = any(ind in msg_lower for ind in success_indicators)
+            if is_success:
+                self.log.debug("Success/confirmation dialog handled", message=msg)
+                continue
+
+            # Then check if it's an error
+            is_error = any(ind in msg_lower for ind in error_indicators)
             if is_error:
-                self.log.warning(
-                    "Validation error dialog detected",
-                    message=dialog_message,
-                )
-                return (False, None)
+                self.log.warning("Validation error dialog detected", message=msg)
+                return False
             else:
-                self.log.debug("Confirmation dialog handled", message=dialog_message)
+                self.log.debug("Dialog handled", message=msg)
 
-        self.log.info("OTP generation initiated", timestamp=otp_timestamp)
+        self.log.info("OTP generation initiated")
 
-        # Wait for OTP email to arrive
-        await page_helper.page.wait_for_timeout(10000)
+        # Brief wait for email to be sent (not the full delivery time)
+        await page_helper.page.wait_for_timeout(1000)
 
-        return (True, otp_timestamp)
+        return True
 
-    async def _fetch_otp(self, email: str, otp_timestamp: float) -> str:
-        """Fetch OTP from email.
+    async def _fetch_otp(self) -> str:
+        """Fetch registration OTP using IMAP IDLE.
 
-        Args:
-            email: Email address where OTP was sent
-            otp_timestamp: Timestamp when OTP was generated
+        Uses the pre-connected OTPService with watermark for fast retrieval.
 
         Returns:
             OTP string
@@ -286,13 +344,11 @@ class RegistrationAutomation(BasePortalAutomation):
             OTPError: If OTP retrieval fails
         """
         try:
-            self.log.info("Fetching OTP from email", email=email)
+            self.log.info("Waiting for OTP with IMAP IDLE")
 
-            otp = await self.otp_fetcher.fetch_otp(
-                target_email=email,
+            otp = await self.otp_service.wait_for_otp(
+                otp_type=OTPType.REGISTRATION,
                 timeout_seconds=settings.OTP_TIMEOUT_SECONDS,
-                poll_interval=settings.OTP_POLL_INTERVAL,
-                after_timestamp=otp_timestamp,
             )
 
             if not otp:
@@ -313,23 +369,11 @@ class RegistrationAutomation(BasePortalAutomation):
         otp: str,
         login_name: str,
         password: str,
-    ) -> bool:
+    ) -> tuple[bool, Union[str, None]]:
         """Fill OTP, login name, password and submit registration.
 
-        This method detects if registration failed by listening for error dialogs.
-
-        Args:
-            page_helper: PageHelper instance
-            otp: OTP from email
-            login_name: Login username
-            password: Account password
-
         Returns:
-            True if registration successful (no error dialog)
-            False if error dialog appeared (registration failed)
-
-        Raises:
-            BrowserAutomationException: If filling credentials or submitting fails
+            Tuple of (success, error_message)
         """
         self.log.debug("Filling credentials and submitting")
 
@@ -377,7 +421,6 @@ class RegistrationAutomation(BasePortalAutomation):
             dialog_accepted = True
             self.log.debug("Dialog accepted")
 
-        # Add dialog listener before clicking submit
         page_helper.page.on("dialog", handle_dialog)
 
         # Submit form
@@ -397,7 +440,7 @@ class RegistrationAutomation(BasePortalAutomation):
             self.log.warning(
                 "Registration failure dialog detected", message=dialog_message
             )
-            return False
+            return (False, dialog_message)
 
         # Try to wait for navigation (confirms success)
         try:
@@ -410,4 +453,4 @@ class RegistrationAutomation(BasePortalAutomation):
             )
 
         self.log.debug("Registration submitted successfully")
-        return True
+        return (True, None)

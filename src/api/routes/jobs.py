@@ -6,23 +6,25 @@ Now all operations go through the job queue for better reliability and monitorin
 """
 
 from datetime import datetime
-from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field
-from uuid import UUID
 from typing import Optional
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api.deps import get_db
 from src.core.logging import get_logger
+from src.core.rate_limit import RateLimits, limiter
 from src.models.enums import JobType as JobTypeEnum
 from src.repositories.consumer_repository import ConsumerRepository
 from src.repositories.job_repository import JobRepository
-from src.schemas.task import JobType, JobStatus
+from src.schemas.task import JobStatus, JobType
 from src.utils.exceptions import (
     ConsumerNotFoundError,
-    DuplicateConsumerError,
     DatabaseError,
+    DuplicateConsumerError,
 )
-from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = get_logger(__name__)
 router = APIRouter(prefix="/jobs", tags=["Jobs"])
@@ -104,8 +106,10 @@ class JobStatusResponse(BaseModel):
     summary="Create registration job",
     description="Creates a job to register a new consumer on MSEDCL portal",
 )
+@limiter.limit(RateLimits.JOBS_CREATE)
 async def create_registration_job(
-    request: CreateRegistrationJobRequest,
+    request: Request,
+    data: CreateRegistrationJobRequest,
     db: AsyncSession = Depends(get_db),
 ) -> JobResponse:
     """
@@ -131,7 +135,7 @@ async def create_registration_job(
     Raises:
         HTTPException: If consumer already exists or validation fails
     """
-    logger.info(f"Create registration job request: {request.consumer_number}")
+    logger.info(f"Create registration job request: {data.consumer_number}")
 
     try:
         consumer_repo = ConsumerRepository(db)
@@ -139,13 +143,11 @@ async def create_registration_job(
 
         # Check if consumer already exists
         try:
-            existing = await consumer_repo.get_by_consumer_number(
-                request.consumer_number
-            )
+            existing = await consumer_repo.get_by_consumer_number(data.consumer_number)
             if existing:
-                logger.warning(f"Consumer already exists: {request.consumer_number}")
+                logger.warning(f"Consumer already exists: {data.consumer_number}")
                 raise DuplicateConsumerError(
-                    f"Consumer {request.consumer_number} already exists"
+                    f"Consumer {data.consumer_number} already exists"
                 )
         except Exception as e:
             # Rollback on error and re-raise
@@ -153,15 +155,15 @@ async def create_registration_job(
             raise
 
         # Create consumer record (PENDING status)
-        from src.utils.login_name import (
-            generate_unique_login_name,
-            generate_default_password,
-        )
         from src.core.config import settings
         from src.models.enums import ConsumerStatus
+        from src.utils.login_name import (
+            generate_default_password,
+            generate_unique_login_name,
+        )
 
         try:
-            login_name = await generate_unique_login_name(db, request.consumer_number)
+            login_name = await generate_unique_login_name(db, data.consumer_number)
         except Exception as e:
             await db.rollback()
             raise
@@ -181,7 +183,7 @@ async def create_registration_job(
         # SafeEnum will handle conversion and the database will cast it to enum type
         consumer = await consumer_repo.create(
             {
-                "msedcl_consumer_id": request.consumer_number,
+                "msedcl_consumer_id": data.consumer_number,
                 "login_name": login_name,
                 "password_encrypted": generate_default_password(),
                 "email_assigned": email,  # Base email address
@@ -210,7 +212,7 @@ async def create_registration_job(
 
         return JobResponse(
             success=True,
-            message=f"Registration job created for consumer {request.consumer_number}",
+            message=f"Registration job created for consumer {data.consumer_number}",
             job_id=job["id"],
             job_type="registration",
             consumer_id=consumer.id,
@@ -243,8 +245,10 @@ async def create_registration_job(
     summary="Create sync job",
     description="Creates a job to sync bills for a consumer",
 )
+@limiter.limit(RateLimits.JOBS_CREATE)
 async def create_sync_job(
-    request: CreateSyncJobRequest,
+    request: Request,
+    data: CreateSyncJobRequest,
     db: AsyncSession = Depends(get_db),
 ) -> JobResponse:
     """
@@ -269,16 +273,16 @@ async def create_sync_job(
     Raises:
         HTTPException: If consumer not found
     """
-    logger.info(f"Create sync job request: consumer_id={request.consumer_id}")
+    logger.info(f"Create sync job request: consumer_id={data.consumer_id}")
 
     try:
         consumer_repo = ConsumerRepository(db)
         job_repo = JobRepository(db)
 
         # Verify consumer exists
-        consumer = await consumer_repo.get_by_id(request.consumer_id)
+        consumer = await consumer_repo.get_by_id(data.consumer_id)
         if not consumer:
-            raise ConsumerNotFoundError(f"Consumer {request.consumer_id} not found")
+            raise ConsumerNotFoundError(f"Consumer {data.consumer_id} not found")
 
         # Create SYNC job
         job = await job_repo.create_job(
@@ -326,8 +330,10 @@ async def create_sync_job(
     summary="Create bulk sync jobs",
     description="Creates sync jobs for multiple consumers or all due consumers",
 )
+@limiter.limit(RateLimits.JOBS_BULK)
 async def create_bulk_sync_jobs(
-    request: BulkCreateSyncJobsRequest,
+    request: Request,
+    data: BulkCreateSyncJobsRequest,
     db: AsyncSession = Depends(get_db),
 ) -> BulkJobResponse:
     """
@@ -347,7 +353,7 @@ async def create_bulk_sync_jobs(
         HTTPException: If operation fails
     """
     logger.info(
-        f"Create bulk sync jobs request: consumer_ids={len(request.consumer_ids) if request.consumer_ids else 'ALL'}"
+        f"Create bulk sync jobs request: consumer_ids={len(data.consumer_ids) if data.consumer_ids else 'ALL'}"
     )
 
     try:
@@ -355,8 +361,8 @@ async def create_bulk_sync_jobs(
         job_repo = JobRepository(db)
 
         # Determine which consumers to sync
-        if request.consumer_ids:
-            consumer_ids = request.consumer_ids
+        if data.consumer_ids:
+            consumer_ids = data.consumer_ids
             logger.info(
                 f"Creating sync jobs for {len(consumer_ids)} specified consumers"
             )
@@ -404,7 +410,9 @@ async def create_bulk_sync_jobs(
     summary="Get job status",
     description="Get the current status of a job",
 )
+@limiter.limit(RateLimits.READ_DEFAULT)
 async def get_job_status(
+    request: Request,
     job_id: UUID,
     db: AsyncSession = Depends(get_db),
 ) -> JobStatusResponse:
